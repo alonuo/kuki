@@ -139,6 +139,14 @@ pub fn api_router() -> Router<AppState> {
         .route("/play/key/rotate", post(players::rotate_play_key))
         .route("/play/records", get(players::list_play_records))
         .route("/play/u/{play_key}/strm/{strm_file_id}", get(players::public_strm_play))
+        .route(
+            "/play/strm/{strm_file_id}/watched",
+            post(players::strm_watched),
+        )
+        .route(
+            "/play/strm/{strm_file_id}/cleanup",
+            post(players::strm_cleanup),
+        )
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route("/db/connection", get(db::get_connection))
         .route("/db/connection/test", post(db::test_connection))

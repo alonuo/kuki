@@ -44,6 +44,10 @@ pub struct StrmPlayItem {
     pub media_title: Option<String>,
     pub playback_url: String,
     pub matched: bool,
+    /// 是否已缓存自动生成的分享链接（分享源就绪）
+    pub share_ready: bool,
+    /// 当前用户在该 STRM 上的网盘副本状态（received / watched / cleaned；未转存为 null）
+    pub receipt_status: Option<String>,
 }
 
 /// 根据 User-Agent 粗略识别播放器客户端（用于播放记录展示）。
@@ -202,6 +206,148 @@ pub async fn list_records(
             Ok((items, total))
         }
     }
+}
+
+/// 一条可用于 STRM 播放的本地挂载 / STRM 记录（分享源信息）。
+#[derive(Debug, Clone)]
+pub struct StrmSource {
+    pub title: String,
+    pub remote_name: String,
+    /// 管理员网盘里的源文件标识（只读使用，绝不删除）
+    pub remote_file_id: String,
+    pub remote_pickcode: String,
+    /// 已缓存的自动分享链接（为空时由面板用挂载所属管理员的 CK 自动创建并写回数据库）
+    pub share_url: String,
+    pub access_code: String,
+    pub provider: String,
+    /// 挂载所属管理员（自动创建分享时使用其网盘 CK）
+    pub mount_owner: Option<i64>,
+}
+
+pub async fn load_strm_source(
+    pool: &PgPool,
+    strm_file_id: i64,
+) -> Result<Option<StrmSource>, ApiError> {
+    let row: Option<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<i64>,
+    )> = sqlx::query_as(
+        "SELECT f.title, f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, m.created_by \
+         FROM strm_files f \
+         JOIN strm_jobs j ON j.id = f.job_id \
+         JOIN cloud_mounts m ON m.id = j.mount_id \
+         WHERE f.id = $1",
+    )
+    .bind(strm_file_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(
+            title,
+            remote_name,
+            remote_file_id,
+            remote_pickcode,
+            share_url,
+            access_code,
+            provider,
+            mount_owner,
+        )| StrmSource {
+            title,
+            remote_name,
+            remote_file_id,
+            remote_pickcode,
+            share_url,
+            access_code,
+            provider,
+            mount_owner,
+        },
+    ))
+}
+
+/// 用户在某条 STRM 上的网盘副本收据：返回 (status, remote_file_id, remote_pickcode)。
+/// 这里的 `remote_file_id` 永远属于用户自己的网盘，清理时只会删除这份副本。
+pub async fn find_strm_receipt(
+    pool: &PgPool,
+    user_id: i64,
+    strm_file_id: i64,
+) -> Result<Option<(String, String, String)>, ApiError> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT status, remote_file_id, remote_pickcode FROM strm_receipts WHERE user_id = $1 AND strm_file_id = $2",
+    )
+    .bind(user_id)
+    .bind(strm_file_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// 记录 / 重置用户在某条 STRM 上的网盘副本（转存到用户自己网盘后调用）。
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_strm_receipt(
+    pool: &PgPool,
+    user_id: i64,
+    strm_file_id: i64,
+    provider: &str,
+    remote_file_id: &str,
+    remote_name: &str,
+    remote_pickcode: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO strm_receipts (user_id, strm_file_id, provider, remote_file_id, remote_name, remote_pickcode, status, transferred_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'received', now()) \
+         ON CONFLICT (user_id, strm_file_id) DO UPDATE SET \
+             provider = EXCLUDED.provider, status = 'received', received_at = now(), watched_at = NULL, cleaned_at = NULL, \
+             remote_file_id = EXCLUDED.remote_file_id, remote_name = EXCLUDED.remote_name, \
+             remote_pickcode = EXCLUDED.remote_pickcode, transferred_at = now(), updated_at = now()",
+    )
+    .bind(user_id)
+    .bind(strm_file_id)
+    .bind(provider)
+    .bind(remote_file_id)
+    .bind(remote_name)
+    .bind(remote_pickcode)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 更新用户自己的 STRM 副本状态（watched：已看完；cleaned：已清理用户网盘副本）。
+pub async fn mark_strm_receipt_status(
+    pool: &PgPool,
+    user_id: i64,
+    strm_file_id: i64,
+    status: &str,
+) -> Result<bool, ApiError> {
+    let res = match status {
+        "watched" => {
+            sqlx::query(
+                "UPDATE strm_receipts SET status = 'watched', watched_at = now(), updated_at = now() \
+                 WHERE user_id = $1 AND strm_file_id = $2 AND status <> 'cleaned'",
+            )
+            .bind(user_id)
+            .bind(strm_file_id)
+            .execute(pool)
+            .await?
+        }
+        "cleaned" => {
+            sqlx::query(
+                "UPDATE strm_receipts SET status = 'cleaned', cleaned_at = now(), updated_at = now() \
+                 WHERE user_id = $1 AND strm_file_id = $2",
+            )
+            .bind(user_id)
+            .bind(strm_file_id)
+            .execute(pool)
+            .await?
+        }
+        _ => return Ok(false),
+    };
+    Ok(res.rows_affected() > 0)
 }
 
 #[cfg(test)]

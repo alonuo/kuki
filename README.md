@@ -234,6 +234,8 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | POST | `/api/play/key/rotate` | 已登录 | 重置个人 STRM 播放密钥（旧地址立即失效；不改动 `.strm` 文件） |
 | GET | `/api/play/records?limit=` | 已登录 | 播放记录（普通用户仅本人；`player:manage` 管理员可见全部） |
 | GET | `/api/play/u/{play_key}/strm/{strm_file_id}` | 公开（凭播放密钥） | STRM 免登录播放：自动匹配资源、用用户网盘 CK 复用/自动转存后 302 跳转直链并写入播放记录 |
+| POST | `/api/play/strm/{strm_file_id}/watched` | `media:read` | 标记已看完（只更新当前用户自己的网盘副本收据） |
+| POST | `/api/play/strm/{strm_file_id}/cleanup` | `media:read` | 看完清理：只删除当前用户自己网盘里的副本（管理员源文件保持不动），审计 `play.strm_cleanup` |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -411,12 +413,19 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **安全与审计**：生成链接要求登录且拥有 `media:read` 并已完成转存（未转存返回 400）；`GET /api/play/{token}` 公开但只认 HMAC 签名与有效期，伪造/篡改 401；`/api/players*` 管理接口要求 `player:manage`（普通用户 403），普通用户看不到 `has_api_key` 与其它播放器的服务器地址；审计动作：`player.update`、`player.emby_test`、`player.emby_libraries`、`player.emby_refresh`、`play.link`。
 - **启用条件与注意**：外部播放器必须能访问 `APP_BASE_URL`（生产请改为公网 HTTPS 域名）；Emby 真实对接需面板网络能访问 Emby 地址（如 `http://emby:8096` 或局域网地址）；`EMBY_MOCK=true` 仅用于开发/测试。
 
-### STRM 用户 302 播放与播放记录（迁移 `0013_strm_playback.sql`）
+### STRM 资源分享与用户 302 播放（迁移 `0013_strm_playback.sql`、`0014_strm_share.sql`）
 
-- **数据模型**：`users.play_key`（每用户唯一播放密钥，用于拼接免登录播放地址；可一键重置）、`strm_files.media_id`（STRM 记录 ↔ 资源库 `media_resources` 关联，外键 `ON DELETE SET NULL`，同步时按网盘类型 + 标题/文件名自动匹配，播放时若仍为空会再次匹配并回写数据库）、`play_records`（播放记录：用户、冗余用户名、资源 / STRM 外键、标题、网盘、播放器类型、成功/失败、说明、IP、UA、时间）。
-- **用户播放地址**：用户端「播放器」页的「我的 STRM 播放地址」列出所有 STRM 及其专属免登录地址 `GET {APP_BASE_URL}/api/play/u/{play_key}/strm/{strm_file_id}`，可复制到 Emby / Infuse / SenPlayer / Hills / 浏览器等任意播放器播放；「重置播放密钥」后旧地址立即失效。
-- **播放流程（全自动）**：播放器访问上述地址 → 校验播放密钥（用户存在且未禁用）→ 读取 `strm_files` 记录（**只读数据库**）→ 解析该 STRM 对应的资源分享链接（已关联的 `media_id`，或按标题/文件名在资源库中自动匹配并回写关联）→ 取该用户自己的网盘 CK：已有未清理副本则复用，否则**自动把分享链接转存到该用户自己的网盘**并写入 `user_media_receipts` → 用用户自己的 CK 换取网盘最新直链 → **302 跳转**（`Cache-Control: no-store`）。整个过程只用用户本人 CK，不会触碰管理员网盘或其它用户数据。
-- **播放记录**：每次播放成功或失败都会写入 `play_records`（含播放器类型：按 UA 识别 Infuse / SenPlayer / Hills / Emby / VLC / 其他，说明列会区分「复用已有网盘副本」与「已用用户网盘自动转存分享链接」）；普通用户在「播放器」页只看自己的记录（`scope=own`），拥有 `player:manage` 的管理员在「播放器对接」页可看全站记录（`scope=all`）。
-- **用户信息变更联动**：管理员修改用户名 → 事务内同步更新该用户所有播放记录中的用户名；删除用户 → 播放记录随数据库外键 `ON DELETE CASCADE` 一并删除，会话同时失效，其播放地址立即不可用（403）。**上述任何操作都不会修改或删除磁盘上的 `.strm` 文件**（播放、重置密钥、改名、删用户均不读写 `STRM_ROOT_DIR` 下的文件；仅删除 STRM 同步任务 / 挂载时才按原有设计清理该任务生成的本地 `.strm`）。
-- **审计动作**：`play.key_rotate`（重置播放密钥）；其余同「播放器对接」小节。
-- **相关接口**：`GET /api/play/strm`（当前用户的 STRM 播放地址列表，`media:read`）、`POST /api/play/key/rotate`（重置个人播放密钥）、`GET /api/play/records?limit=`（播放记录，管理员 `scope=all`）、`GET /api/play/u/{play_key}/strm/{strm_file_id}`（公开免登录 302 播放）。
+- **分享源 = 本地挂载 / STRM 记录**：不再依赖管理员手工发布带分享链接的「影视资源」。分享源就是管理员在「网盘挂载」里挂好的网盘目录及其生成的本地 STRM 记录（`strm_files`：网盘类型、远端文件 id / pickcode、标题、文件名、本地相对路径）；需要用户播放的影片按本地 STRM 记录直接分享。
+- **数据模型**：`users.play_key`（每用户唯一播放密钥，用于拼接免登录播放地址；可一键重置）、`strm_files.share_url / access_code / share_at`（自动创建的分享链接缓存，只写数据库）、`strm_receipts`（用户网盘副本收据：`user_id + strm_file_id`、所属网盘、用户网盘里的副本 id / pickcode、状态 `received / watched / cleaned`）、`play_records`（播放记录：冗余用户名、STRM 外键、标题、网盘、播放器类型、成功/失败、说明、IP、UA、时间）。
+- **播放流程（全自动，免登录链接）**：播放器访问 `GET {APP_BASE_URL}/api/play/u/{play_key}/strm/{strm_file_id}`（用户端「播放器」页「我的 STRM 播放地址」可直接复制 / 打开）→
+  1. 校验播放密钥（用户存在且未禁用）；
+  2. 读取本地 STRM 记录与挂载所属管理员、网盘类型（**只读数据库，绝不读写磁盘上的 `.strm` 文件**）；
+  3. **首次播放时自动创建分享**：面板用「挂载所属管理员」的 CK 为管理员网盘里的该源文件调用 `cloud_transfer::create_share`（115：`webapi.115.com/share/send`；123：`api/share/create`）生成分享链接与提取码，并缓存到 `strm_files.share_url / access_code`，同一文件之后直接复用（管理员网盘里只多一条分享记录，不产生任何新文件）；
+  4. 取**该用户自己的网盘 CK**：已有未清理副本（`strm_receipts`）则复用，否则用用户自己的 CK 把分享转存（接收）到用户自己的网盘，并把副本 id / pickcode 写入 `strm_receipts`；
+  5. 用用户自己的 CK 换取网盘最新直链 → **302 跳转**（`Cache-Control: no-store`）；成功 / 失败都写入 `play_records`（含按 UA 识别的播放器类型与说明）。
+- **看完清理（只删用户自己的副本，管理员永不动）**：用户端「播放器」页 STRM 列表每行有「看完」「清理我的网盘副本」按钮 → `POST /api/play/strm/{strm_file_id}/watched`、`POST /api/play/strm/{strm_file_id}/cleanup`。清理时**只用用户自己的 CK + 用户自己副本标识** 调 `delete_file` 删除用户网盘里的那份副本，并把收据置为 `cleaned`；额外做安全校验：若待删除标识与管理员源文件标识相同直接拒绝（400）。管理员网盘里的源文件、以及其他用户的副本一律不动；清理后再次播放会重新用用户 CK 自动转存。`strm_files.share_url` 缓存保留，不重复创建分享。
+- **重新同步不破坏分享**：STRM 同步改为按 `(job_id, remote_file_id)` 原地 upsert（仅删除本次扫描中已不存在的记录），所以重新运行同步不会改变既有 `strm_files.id`，用户的播放地址、用户副本收据与已缓存的分享链接都保持有效。
+- **用户信息变更联动**：管理员修改用户名 → 事务内同步更新该用户所有播放记录中的用户名；删除用户 → 播放记录与用户副本收据随外键 `ON DELETE CASCADE` 一并删除，会话失效，播放地址立即不可用（403）。**播放、重置密钥、改名、删用户都不会修改或删除磁盘上的 `.strm` 文件**。
+- **审计动作**：`play.key_rotate`（重置播放密钥）、`play.strm_cleanup`（看完清理用户网盘副本）；其余同「播放器对接」小节。
+- **相关接口**：`GET /api/play/strm`（当前用户的 STRM 播放地址、分享是否已缓存、用户副本状态）、`POST /api/play/key/rotate`、`POST /api/play/strm/{strm_file_id}/watched`、`POST /api/play/strm/{strm_file_id}/cleanup`、`GET /api/play/records?limit=`、`GET /api/play/u/{play_key}/strm/{strm_file_id}`（公开免登录 302 播放）。
+- **注意**：`create_share` 走的是 115 / 123 网页端接口（非官方开放平台），官方改版时可能失效并返回明确错误（此时可手工在网盘里创建分享后由管理员处理）；CI 使用 `CLOUD_DRIVER_MOCK=true` 验证完整流程。

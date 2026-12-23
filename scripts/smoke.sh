@@ -889,7 +889,8 @@ post_json "$ALICE_JAR" POST "/api/media/$PM_ID/watched" '{}' >/dev/null
 post_json "$ALICE_JAR" POST "/api/media/$PM_ID/cleanup" '{}' >/dev/null
 code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/play/$PLAY_TOKEN")
 expect_eq "$code" "404" "signed play link invalid after cleanup"
-# 14k. 用户凭 STRM 播放地址通过自己网盘 302 播放 + 播放记录（用户信息变更联动；绝不改动磁盘 .strm 文件）
+# 14k. STRM 资源分享（直接按本地挂载 / STRM 记录）：面板用挂载所属管理员的 CK 为源文件自动创建分享并缓存
+#      → 用用户自己的 CK 转存到用户网盘 → 302 播放；看完清理只删用户网盘副本，管理员源文件与磁盘 .strm 全程不动
 PLAY_LOCAL="${STRM_ROOT_DIR:-strm_library}/play"
 rm -rf "$PLAY_LOCAL"
 pmount=$(post_json "$ADMIN_JAR" POST /api/mounts '{"name":"115 播放测试库","provider":"115","remote_root":"0","mount_path":"/115-播放"}')
@@ -903,6 +904,7 @@ expect_eq "$(echo "$prun" | jq -r .generated)" "4" "playback strm job generates 
 expect_eq "$(find "$PLAY_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "4" "4 strm files on disk for playback test"
 hash_before=$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')
 echo "OK: strm file hashes recorded"
+media_count_before=$(api "$ADMIN_JAR" GET /api/media | jq -r 'length')
 
 # 新建普通用户 player_u（走注册接口，自动获得默认 user 角色即 media:read，并自动登录），再绑定该用户自己的 115 网盘 CK
 PJAR="$JARS/player.jar"; touch "$PJAR"
@@ -913,24 +915,27 @@ expect_eq "$(echo "$pplayer" | jq -r '.permissions | join(",")')" "media:read" "
 pbind=$(post_json "$PJAR" PUT /api/me/cloud/115 '{"cookie":"UID=90002_Player; CID=playercid123; SEID=playerseid456"}')
 expect_eq "$(echo "$pbind" | jq -r .provider)" "115" "player user binds own 115 cookie"
 
-# 用户获取自己的 STRM 播放地址列表（含个人播放密钥；此时尚未发布同名资源）
+# 用户获取自己的 STRM 播放地址列表（分享源来自本地挂载 / STRM 记录，无需管理员另行发布资源）
 splay=$(api "$PJAR" GET /api/play/strm)
 expect_eq "$(echo "$splay" | jq -r .ok)" "true" "user lists own strm playback urls"
 PLAY_KEY=$(echo "$splay" | jq -r .play_key)
 expect_eq "$(echo "$splay" | jq -r '.base_url | contains("/api/play/u/")')" "true" "strm playback base url uses personal play key"
 expect_eq "$(echo "$splay" | jq -r '.items | length')" "4" "strm playback list shows 4 items"
-expect_eq "$(echo "$splay" | jq -r '.items[0].matched')" "false" "strm unmatched before publishing media"
+expect_eq "$(echo "$splay" | jq -r '.items[0].share_ready')" "false" "share link not created before first play"
+expect_eq "$(echo "$splay" | jq -r '.items[0].receipt_status // "none"')" "none" "no user cloud copy before first play"
 STRM_ITEM_ID=$(echo "$splay" | jq -r '[.items[] | select(.remote_name | contains("流浪地球"))][0].strm_file_id')
+STRM_OTHER_ID=$(echo "$splay" | jq -r '[.items[] | select(.remote_name | contains("星际穿越"))][0].strm_file_id')
 test -n "$STRM_ITEM_ID" && [ "$STRM_ITEM_ID" != "null" ] || { echo "FAIL: strm item for 流浪地球 not found"; exit 1; }
+test -n "$STRM_OTHER_ID" && [ "$STRM_OTHER_ID" != "null" ] || { echo "FAIL: strm item for 星际穿越 not found"; exit 1; }
 
-# 管理员发布同名 115 资源（用户播放时按标题自动匹配资源分享链接，并回写数据库关联）
-pmedia=$(post_json "$ADMIN_JAR" POST /api/media '{"title":"流浪地球","category":"电影","provider":"115","share_url":"https://115cdn.com/s/playerstrm1","access_code":"","description":"STRM 用户 302 播放测试"}')
-P_MEDIA_ID=$(echo "$pmedia" | jq -r .id)
-expect_eq "$(echo "$pmedia" | jq -r .provider)" "115" "admin publishes 115 media for strm playback"
+# 未在自己的网盘生成副本之前：看完 / 清理 都应被拒绝
+code=$(status_code "$PJAR" POST "/api/play/strm/$STRM_OTHER_ID/watched" '{}')
+expect_eq "$code" "400" "watched rejected without own cloud copy"
+code=$(status_code "$PJAR" POST "/api/play/strm/$STRM_OTHER_ID/cleanup" '{}')
+expect_eq "$code" "400" "cleanup rejected without own cloud copy"
 
-# 播放器免登录访问用户 STRM 播放地址 → 用用户自己的网盘 CK 自动转存分享链接并 302 跳转
+# 首次播放：面板用管理员 CK 为 STRM 对应的网盘源文件自动创建分享 → 用户 CK 自动转存到用户自己的网盘 → 302 直链
 PLAY_URL1="$BASE/api/play/u/$PLAY_KEY/strm/$STRM_ITEM_ID"
-# 单次请求同时取状态码与跳转地址（每次请求都会写一条播放记录，避免重复计数）
 out1=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -A 'Infuse/7.6' "$PLAY_URL1")
 code="${out1%% *}"
 loc="${out1#* }"
@@ -938,29 +943,56 @@ expect_eq "$code" "302" "strm play url redirects (302) without login"
 echo "$loc" | grep -q "mock.cdn.local" && echo "OK: strm play redirects to user cloud direct link" || { echo "FAIL: unexpected redirect '$loc'"; exit 1; }
 expect_eq "$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')" "$hash_before" "playback never touches strm files on disk"
 
-# 播放记录入库（普通用户仅见自己的记录 scope=own；按 UA 识别播放器）
+# 播放记录 + 自动分享缓存 + 用户网盘副本收据
 prec=$(api "$PJAR" GET /api/play/records)
 expect_eq "$(echo "$prec" | jq -r .scope)" "own" "play records scope is own for regular user"
 expect_eq "$(echo "$prec" | jq -r '.items[0].status')" "played" "play record stored as played"
 expect_eq "$(echo "$prec" | jq -r '.items[0].client')" "Infuse" "play record classifies player client"
 expect_eq "$(echo "$prec" | jq -r '.items[0].username')" "player_u" "play record stores username"
 expect_eq "$(echo "$prec" | jq -r '.items[0].provider')" "115" "play record stores provider"
-expect_eq "$(echo "$prec" | jq -r '.items[0].title')" "流浪地球" "play record stores matched media title"
+expect_eq "$(echo "$prec" | jq -r '.items[0].title | contains("流浪地球")')" "true" "play record title comes from local strm"
 expect_eq "$(echo "$prec" | jq -r '.items[0].strm_file_id')" "$STRM_ITEM_ID" "play record links strm file id"
-expect_eq "$(echo "$prec" | jq -r '.items[0].media_id')" "$P_MEDIA_ID" "strm auto-matched published media"
+expect_eq "$(echo "$prec" | jq -r '.items[0].detail | contains("自动转存")')" "true" "first play auto-transferred share to user cloud"
+splay2=$(api "$PJAR" GET /api/play/strm)
+expect_eq "$(echo "$splay2" | jq -r --argjson sid "$STRM_ITEM_ID" '[.items[] | select(.strm_file_id==$sid)][0].share_ready')" "true" "share link auto-created from local strm and cached"
+expect_eq "$(echo "$splay2" | jq -r --argjson sid "$STRM_ITEM_ID" '[.items[] | select(.strm_file_id==$sid)][0].receipt_status')" "received" "user cloud copy receipt recorded"
 
-# 二次播放复用已有网盘副本（不再重复自动转存）
+# 重新同步同一任务：STRM 记录 id 保持不变（播放地址、分享缓存、用户副本收据都保留），二次播放复用用户网盘副本
+rerun=$(post_json "$ADMIN_JAR" POST "/api/strm/jobs/$PJOB_ID/run" '{}')
+expect_eq "$(echo "$rerun" | jq -r .unchanged)" "4" "strm resync reuses 4 unchanged files"
+expect_eq "$(find "$PLAY_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "4" "strm resync keeps 4 files on disk"
+splay3=$(api "$PJAR" GET /api/play/strm)
+expect_eq "$(echo "$splay3" | jq -r --argjson sid "$STRM_ITEM_ID" '[.items[] | select(.strm_file_id==$sid)][0].share_ready')" "true" "share cache kept after resync"
+expect_eq "$(echo "$splay3" | jq -r --argjson sid "$STRM_ITEM_ID" '[.items[] | select(.strm_file_id==$sid)][0].receipt_status')" "received" "user copy receipt kept after resync"
 loc2=$(curl -s -o /dev/null -w '%{redirect_url}' -A 'SenPlayer/2.1' "$PLAY_URL1")
 echo "$loc2" | grep -q "mock.cdn.local" && echo "OK: second strm play reuses own cloud copy" || { echo "FAIL: unexpected second redirect '$loc2'"; exit 1; }
 prec2=$(api "$PJAR" GET /api/play/records)
 expect_eq "$(echo "$prec2" | jq -r '.total')" "2" "second play recorded"
-expect_eq "$(echo "$prec2" | jq -r '[.items[] | select(.client=="SenPlayer")][0].detail | contains("复用")')" "true" "second play reuses existing receipt"
-expect_eq "$(echo "$prec2" | jq -r '[.items[] | select(.client=="Infuse")][0].detail | contains("自动转存")')" "true" "first play auto-transferred share link"
+expect_eq "$(echo "$prec2" | jq -r '[.items[] | select(.client=="SenPlayer")][0].detail | contains("复用")')" "true" "second play reuses existing user cloud copy"
 
 # 管理员可见全站播放记录
 arec=$(api "$ADMIN_JAR" GET /api/play/records)
 expect_eq "$(echo "$arec" | jq -r .scope)" "all" "admin play records scope is all"
 expect_eq "$(echo "$arec" | jq -r '[.items[] | select(.username=="player_u")] | length')" "2" "admin sees player records"
+
+# 看完 → 清理：只删除用户自己网盘里的副本；管理员网盘的源文件保持不变
+watched=$(post_json "$PJAR" POST "/api/play/strm/$STRM_ITEM_ID/watched" '{}')
+expect_eq "$(echo "$watched" | jq -r .status)" "watched" "user marks strm copy watched"
+clean=$(post_json "$PJAR" POST "/api/play/strm/$STRM_ITEM_ID/cleanup" '{}')
+expect_eq "$(echo "$clean" | jq -r .ok)" "true" "user cleans own cloud copy"
+expect_eq "$(echo "$clean" | jq -r .remote_deleted)" "true" "cleanup deletes user cloud copy"
+expect_eq "$(echo "$clean" | jq -r .admin_source_untouched)" "true" "cleanup keeps admin source untouched"
+splay4=$(api "$PJAR" GET /api/play/strm)
+expect_eq "$(echo "$splay4" | jq -r --argjson sid "$STRM_ITEM_ID" '[.items[] | select(.strm_file_id==$sid)][0].receipt_status')" "cleaned" "receipt marked cleaned after cleanup"
+code=$(status_code "$PJAR" POST "/api/play/strm/$STRM_ITEM_ID/cleanup" '{}')
+expect_eq "$code" "400" "second cleanup rejected (already cleaned)"
+
+# 清理后再次播放：重新用用户 CK 自动转存（说明用户网盘副本确实已被清理）
+loc3=$(curl -s -o /dev/null -w '%{redirect_url}' -A 'VLC/3.0.20' "$PLAY_URL1")
+echo "$loc3" | grep -q "mock.cdn.local" && echo "OK: strm play re-transfers after cleanup" || { echo "FAIL: unexpected third redirect '$loc3'"; exit 1; }
+prec3=$(api "$PJAR" GET /api/play/records)
+expect_eq "$(echo "$prec3" | jq -r '.total')" "3" "third play recorded after cleanup"
+expect_eq "$(echo "$prec3" | jq -r '[.items[] | select(.client=="VLC")][0].detail | contains("自动转存")')" "true" "re-transfer after cleanup reuses cached admin share link"
 
 # 重置播放密钥：旧 STRM 播放地址立即失效，新地址可用（不触碰 .strm 文件）
 rot=$(post_json "$PJAR" POST /api/play/key/rotate '{}')
@@ -972,20 +1004,24 @@ expect_eq "$code" "403" "old strm play url rejected after key rotate"
 code=$(curl -s -o /dev/null -w '%{http_code}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_ITEM_ID")
 expect_eq "$code" "302" "new strm play url works after key rotate"
 
-# 修改用户信息（改名）→ 播放记录中的用户名同步更新；.strm 文件不变
+# STRM 分享完全基于本地挂载 / STRM 记录，不产出也不依赖管理员手工发布的影视资源
+expect_eq "$(api "$ADMIN_JAR" GET /api/media | jq -r 'length')" "$media_count_before" "strm sharing does not create media resources"
+
+# 修改用户信息（改名）→ 播放记录用户名同步更新；.strm 文件不变
 updp=$(post_json "$ADMIN_JAR" PATCH "/api/users/$PUSER_ID" '{"username":"player_v"}')
 expect_eq "$(echo "$updp" | jq -r .username)" "player_v" "admin renames player user"
 expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r --argjson uid "$PUSER_ID" '[.items[] | select(.user_id==$uid) | .username] | unique | join(",")')" "player_v" "play records username updated after rename"
-expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r '[.items[] | select(.username=="player_v")] | length')" "3" "all renamed user records updated"
+expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r '[.items[] | select(.username=="player_v")] | length')" "4" "all renamed user records updated"
 expect_eq "$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')" "$hash_before" "strm files unchanged after user rename"
 
-# 删除用户 → 播放记录随用户一起删除；磁盘 .strm 文件仍存在且内容不变
+# 删除用户 → 播放记录与用户副本收据随数据库级联删除；磁盘 .strm 文件与管理员侧 STRM 记录保持不变
 delp=$(api "$ADMIN_JAR" DELETE "/api/users/$PUSER_ID")
 expect_eq "$(echo "$delp" | jq -r .ok)" "true" "admin deletes player user"
 expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r --argjson uid "$PUSER_ID" '[.items[] | select(.user_id==$uid)] | length')" "0" "play records removed with deleted user"
 expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r '[.items[] | select(.username=="player_v")] | length')" "0" "deleted user records absent from admin list"
 expect_eq "$(find "$PLAY_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "4" "strm files still exist after user deletion"
 expect_eq "$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')" "$hash_before" "strm files unchanged after user deletion (sha256)"
+expect_eq "$(api "$ADMIN_JAR" GET /api/strm/jobs | jq -r --argjson jid "$PJOB_ID" '[.[] | select(.id==$jid)][0].strm_count')" "4" "admin strm records untouched after user deletion"
 code=$(status_code "$PJAR" GET /api/play/records)
 expect_eq "$code" "401" "deleted user session invalidated"
 code=$(curl -s -o /dev/null -w '%{http_code}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_ITEM_ID")
@@ -1026,4 +1062,6 @@ done
 
 echo "$audit2_items" | jq -e 'select(.action == "play.key_rotate")' >/dev/null || { echo "FAIL: audit missing action play.key_rotate"; exit 1; }
 echo "OK: audit has play.key_rotate"
+echo "$audit2_items" | jq -e 'select(.action == "play.strm_cleanup")' >/dev/null || { echo "FAIL: audit missing action play.strm_cleanup"; exit 1; }
+echo "OK: audit has play.strm_cleanup"
 echo "ALL SMOKE TESTS PASSED"

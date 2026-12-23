@@ -780,3 +780,21 @@ pub async fn rotate_play_key() -> Result<serde_json::Value, String> {
 pub async fn get_play_records(limit: i64) -> Result<PlayRecordsDto, String> {
     get_json(&format!("/api/play/records?limit={limit}")).await
 }
+
+/// 标记某条 STRM 资源已看完（只更新当前用户自己的网盘副本收据）。
+pub async fn strm_watched(strm_file_id: i64) -> Result<serde_json::Value, String> {
+    send_json(
+        Request::post(&format!("/api/play/strm/{strm_file_id}/watched")),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+/// 看完清理：只删除当前用户自己网盘里的副本（管理员源文件保持不动）。
+pub async fn strm_cleanup(strm_file_id: i64) -> Result<serde_json::Value, String> {
+    send_json(
+        Request::post(&format!("/api/play/strm/{strm_file_id}/cleanup")),
+        &serde_json::json!({}),
+    )
+    .await
+}

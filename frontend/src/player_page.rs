@@ -433,10 +433,37 @@ fn StrmPlaySection() -> impl IntoView {
         });
     };
 
+    let do_watch = move |id: i64| {
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api::strm_watched(id).await {
+                Ok(_) => {
+                    set_msg.set("已标记看完（只更新你自己的网盘副本状态）".to_string());
+                    reload();
+                }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+    let do_clean = move |id: i64| {
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api::strm_cleanup(id).await {
+                Ok(_) => {
+                    set_msg.set("已删除你自己网盘里的副本（管理员的源文件保持不动）".to_string());
+                    reload();
+                }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+
     view! {
         <div class="panel">
             <h3>"我的 STRM 播放地址（通过自己的网盘 302 播放）"</h3>
-            <p class="muted small">"把下面的播放地址交给播放器（Emby / Infuse / SenPlayer / Hills / 浏览器等）：播放器请求时，面板会按该 STRM 找到对应的资源分享链接，用你自己的网盘 CK 复用已有副本或自动转存，再换取你网盘的最新直链并 302 跳转；播放成功/失败都会写入播放记录。修改或删除你的账号信息会同步更新/删除播放记录，但不会改动磁盘上的任何 .strm 文件。"</p>
+            <p class="muted small">"把下面的播放地址交给播放器（Emby / Infuse / SenPlayer / Hills / 浏览器等）：资源分享直接来自管理员的本地挂载 / STRM 记录——首次播放时由面板用管理员 CK 为源文件自动创建分享链接并缓存到数据库，再用你自己的网盘 CK 把该分享转存到你自己的网盘、换取你网盘最新直链并 302 跳转，播放成功/失败都写入播放记录。看完后可点「看完」「清理我的网盘副本」：只会删除你自己网盘里的副本（管理员网盘里的源文件、磁盘上的 .strm 文件都不会被改动）。"</p>
             {move || if err.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-error">{move || err.get()}</div> }.into_view() }}
             {move || if msg.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-success">{move || msg.get()}</div> }.into_view() }}
             {move || data.get().map(|d| {
@@ -445,22 +472,38 @@ fn StrmPlaySection() -> impl IntoView {
                 let empty = d.items.is_empty();
                 let rows = d.items.into_iter().map(|it| {
                     let title = if it.title.is_empty() { it.remote_name.clone() } else { it.title.clone() };
-                    let media = match it.media_title.clone() {
-                        Some(t) => format!("已匹配：{t}"),
-                        None => "未匹配（请先在资源管理发布同名资源）".to_string(),
-                    };
-                    let matched_cls = if it.matched { "badge badge-ok" } else { "badge badge-off" };
                     let url = it.playback_url.clone();
                     let href = it.playback_url.clone();
+                    let id = it.strm_file_id;
+                    let (share_text, share_cls) = if it.share_ready {
+                        ("已生成并缓存", "badge badge-ok")
+                    } else {
+                        ("首次播放自动生成", "badge badge-off")
+                    };
+                    let (receipt_text, receipt_cls) = match it.receipt_status.as_deref() {
+                        Some("received") => ("已转存到我的网盘", "badge badge-ok"),
+                        Some("watched") => ("已看完", "badge badge-ok"),
+                        Some("cleaned") => ("已清理我的副本", "badge badge-off"),
+                        _ => ("未转存", "badge badge-off"),
+                    };
+                    let media_tip = match it.media_title.clone() {
+                        Some(t) => format!("（关联资源：{t}）"),
+                        None => String::new(),
+                    };
                     view! {
                         <tr>
-                            <td>{title}</td>
+                            <td>{title}{media_tip}</td>
                             <td>{it.job_name}</td>
                             <td>{it.provider}</td>
-                            <td><span class=matched_cls>{media}</span></td>
+                            <td><span class=share_cls>{share_text}</span></td>
+                            <td><span class=receipt_cls>{receipt_text}</span></td>
                             <td class="mono audit-sql">{url}</td>
                             <td>
-                                <a class="btn btn-secondary small" href=href target="_blank" rel="noopener noreferrer">"打开"</a>
+                                <div class="form-actions">
+                                    <a class="btn btn-secondary small" href=href target="_blank" rel="noopener noreferrer">"打开"</a>
+                                    <button type="button" class="btn btn-secondary small" on:click=move |_| do_watch(id)>"看完"</button>
+                                    <button type="button" class="btn btn-secondary small" on:click=move |_| do_clean(id)>"清理我的网盘副本"</button>
+                                </div>
                             </td>
                         </tr>
                     }
@@ -480,7 +523,8 @@ fn StrmPlaySection() -> impl IntoView {
                                     <th>"STRM 标题"</th>
                                     <th>"同步任务"</th>
                                     <th>"网盘"</th>
-                                    <th>"对应资源"</th>
+                                    <th>"分享源"</th>
+                                    <th>"我的网盘副本"</th>
                                     <th>"播放地址"</th>
                                     <th>"操作"</th>
                                 </tr>

@@ -1182,14 +1182,25 @@ async fn run_sync(
     remove_empty_dirs(&root);
 
     let mut tx = state.pool.begin().await?;
-    sqlx::query("DELETE FROM strm_files WHERE job_id = $1")
-        .bind(job.id)
-        .execute(&mut *tx)
-        .await?;
+    // 原地 upsert（按 job_id + remote_file_id）：保留既有记录 id，避免重新同步后用户的 STRM 播放地址、
+    // 网盘副本收据与自动分享缓存（share_url / access_code）失效
+    let mut keep_remote_ids: Vec<String> = Vec::with_capacity(new_rows.len());
     for r in &new_rows {
         sqlx::query(
             "INSERT INTO strm_files (job_id, remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size, media_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             ON CONFLICT (job_id, remote_file_id) DO UPDATE SET \
+                 remote_pickcode = EXCLUDED.remote_pickcode, \
+                 remote_name = EXCLUDED.remote_name, \
+                 local_rel_path = EXCLUDED.local_rel_path, \
+                 target_url = EXCLUDED.target_url, \
+                 media_type = EXCLUDED.media_type, \
+                 tmdb_id = EXCLUDED.tmdb_id, \
+                 title = EXCLUDED.title, \
+                 year = EXCLUDED.year, \
+                 file_size = EXCLUDED.file_size, \
+                 media_id = COALESCE(EXCLUDED.media_id, strm_files.media_id), \
+                 updated_at = now()",
         )
         .bind(job.id)
         .bind(&r.remote_file_id)
@@ -1205,6 +1216,17 @@ async fn run_sync(
         .bind(r.media_id)
         .execute(&mut *tx)
         .await?;
+        keep_remote_ids.push(r.remote_file_id.clone());
+    }
+    // 仅删除本次扫描中已不存在的旧记录（其用户副本收据随之级联清理）
+    for old in &old_rows {
+        if !keep_remote_ids.iter().any(|id| id == &old.remote_file_id) {
+            sqlx::query("DELETE FROM strm_files WHERE job_id = $1 AND remote_file_id = $2")
+                .bind(job.id)
+                .bind(&old.remote_file_id)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     tx.commit().await?;
 

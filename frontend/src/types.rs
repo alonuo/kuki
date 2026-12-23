@@ -524,6 +524,10 @@ pub struct StrmPlayItemDto {
     pub media_title: Option<String>,
     pub playback_url: String,
     pub matched: bool,
+    /// 是否已缓存自动生成的分享链接
+    pub share_ready: bool,
+    /// 当前用户在该 STRM 上的网盘副本状态（received / watched / cleaned；未转存为 null）
+    pub receipt_status: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

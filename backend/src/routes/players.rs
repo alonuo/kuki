@@ -548,6 +548,7 @@ fn redirect_response(url: &str) -> Result<Response, ApiError> {
 
 async fn list_strm_items(
     state: &AppState,
+    user_id: i64,
     play_key: &str,
 ) -> Result<Vec<playback::StrmPlayItem>, ApiError> {
     let base = format!(
@@ -565,14 +566,18 @@ async fn list_strm_items(
         String,
         Option<i64>,
         Option<String>,
+        String,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT f.id, f.job_id, j.name, m.provider, f.title, f.remote_name, f.local_rel_path, f.media_id, mr.title \
+        "SELECT f.id, f.job_id, j.name, m.provider, f.title, f.remote_name, f.local_rel_path, f.media_id, mr.title, f.share_url, r.status \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
          JOIN cloud_mounts m ON m.id = j.mount_id \
          LEFT JOIN media_resources mr ON mr.id = f.media_id \
+         LEFT JOIN strm_receipts r ON r.strm_file_id = f.id AND r.user_id = $1 \
          ORDER BY f.job_id, f.local_rel_path LIMIT 500",
     )
+    .bind(user_id)
     .fetch_all(&state.pool)
     .await?;
     Ok(rows
@@ -588,6 +593,8 @@ async fn list_strm_items(
                 local_rel_path,
                 media_id,
                 media_title,
+                share_url,
+                receipt_status,
             )| playback::StrmPlayItem {
                 strm_file_id: id,
                 job_id,
@@ -600,6 +607,8 @@ async fn list_strm_items(
                 media_title,
                 playback_url: format!("{base}{id}"),
                 matched: media_id.is_some(),
+                share_ready: !share_url.trim().is_empty(),
+                receipt_status,
             },
         )
         .collect())
@@ -619,7 +628,7 @@ pub async fn list_strm_play(
     let Some((play_key,)) = play_key else {
         return Err(ApiError::not_found("用户不存在"));
     };
-    let items = list_strm_items(&state, &play_key).await?;
+    let items = list_strm_items(&state, actor.id, &play_key).await?;
     let base = format!(
         "{}/api/play/u/{}/strm/",
         state.config.app_base_url.trim_end_matches('/'),
@@ -679,12 +688,12 @@ pub async fn list_play_records(
     })))
 }
 
-/// 公开的 STRM 播放跳转（免登录，凭用户播放密钥）：
+/// 公开的 STRM 播放跳转（免登录，凭用户播放密钥）—— 直接按本地挂载 / STRM 记录分享：
 /// 1. 校验用户播放密钥（用户存在且未禁用）
-/// 2. 读取 strm_files 记录（只读数据库，绝不修改磁盘上的 .strm 文件）
-/// 3. 解析该 STRM 对应的资源分享链接（已关联的 media_id，或按标题/文件名自动匹配并回写数据库关联）
-/// 4. 使用该用户自己的网盘 CK：复用已有未清理副本，否则自动转存分享链接
-/// 5. 用用户 CK 换取最新直链 → 302 跳转；成功/失败都写入 play_records
+/// 2. 读取本地 STRM 记录（strm_files + 挂载所属管理员与网盘类型；只读数据库，绝不修改磁盘上的 .strm 文件）
+/// 3. 若该记录尚未缓存分享链接：用“挂载所属管理员”的 CK 为管理员网盘里的源文件自动创建分享，并把结果缓存到数据库
+/// 4. 用该用户自己的 CK：已有未清理副本则复用，否则把分享转存（接收）到用户自己的网盘并记录副本收据
+/// 5. 用用户自己的 CK 换取最新直链 → 302 跳转；成功/失败都写入 play_records
 pub async fn public_strm_play(
     State(state): State<AppState>,
     Path((play_key, strm_file_id)): Path<(String, i64)>,
@@ -709,17 +718,7 @@ pub async fn public_strm_play(
         return Err(ApiError::forbidden("该用户已被禁用，无法播放"));
     }
 
-    let strm: Option<(String, String, Option<i64>, String)> = sqlx::query_as(
-        "SELECT f.title, f.remote_name, f.media_id, m.provider \
-         FROM strm_files f \
-         JOIN strm_jobs j ON j.id = f.job_id \
-         JOIN cloud_mounts m ON m.id = j.mount_id \
-         WHERE f.id = $1",
-    )
-    .bind(strm_file_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some((strm_title, remote_name, linked_media, mount_provider)) = strm else {
+    let Some(src) = playback::load_strm_source(&state.pool, strm_file_id).await? else {
         playback::record_play(
             &state.pool,
             user_id,
@@ -737,63 +736,113 @@ pub async fn public_strm_play(
         .await;
         return Err(ApiError::not_found("STRM 记录不存在（可能已被重新同步）"));
     };
-
-    // 解析 STRM 对应的资源分享链接
-    let mut media: Option<(i64, String, String, String, String)> = None;
-    if let Some(mid) = linked_media {
-        media = sqlx::query_as(
-            "SELECT id, title, provider, share_url, access_code FROM media_resources WHERE id = $1",
-        )
-        .bind(mid)
-        .fetch_optional(&state.pool)
-        .await?;
-    }
-    if media.is_none() {
-        if let Some(mid) =
-            playback::match_media_id(&state.pool, &mount_provider, &strm_title, &remote_name).await
-        {
-            media = sqlx::query_as(
-                "SELECT id, title, provider, share_url, access_code FROM media_resources WHERE id = $1",
-            )
-            .bind(mid)
-            .fetch_optional(&state.pool)
-            .await?;
-            if media.is_some() {
-                // 仅回写数据库关联（不触碰任何 .strm 文件）
-                let _ = sqlx::query("UPDATE strm_files SET media_id = $1 WHERE id = $2")
-                    .bind(mid)
-                    .bind(strm_file_id)
-                    .execute(&state.pool)
-                    .await;
-            }
-        }
-    }
-    let Some((media_id, media_title, provider, share_url, access_code)) = media else {
-        playback::record_play(
-            &state.pool,
-            user_id,
-            &username,
-            None,
-            Some(strm_file_id),
-            &strm_title,
-            &mount_provider,
-            &client,
-            "failed",
-            "未找到该 STRM 对应的资源分享链接（请先在「资源管理」发布对应资源）",
-            &ip,
-            &user_agent,
-        )
-        .await;
-        return Err(ApiError::not_found(
-            "未找到该 STRM 对应的资源分享链接，请先在「资源管理」发布同名/同网盘资源",
-        ));
+    let title = if src.title.trim().is_empty() {
+        src.remote_name.clone()
+    } else {
+        src.title.clone()
     };
 
+    // 1) 分享链接：优先用已缓存的；没有则由面板用挂载所属管理员的 CK 为管理员网盘里的源文件自动创建
+    let (share_url, access_code) = if !src.share_url.trim().is_empty() {
+        (src.share_url.clone(), src.access_code.clone())
+    } else {
+        let Some(owner_id) = src.mount_owner else {
+            playback::record_play(
+                &state.pool,
+                user_id,
+                &username,
+                None,
+                Some(strm_file_id),
+                &title,
+                &src.provider,
+                &client,
+                "failed",
+                "STRM 挂载未记录所属管理员账号，无法自动创建分享链接",
+                &ip,
+                &user_agent,
+            )
+            .await;
+            return Err(ApiError::bad_request(
+                "该 STRM 挂载未记录所属管理员账号，无法自动创建分享链接",
+            ));
+        };
+        let owner_cookie: Option<(String,)> = sqlx::query_as(
+            "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
+        )
+        .bind(owner_id)
+        .bind(&src.provider)
+        .fetch_optional(&state.pool)
+        .await?;
+        let Some((owner_ct,)) = owner_cookie else {
+            playback::record_play(
+                &state.pool,
+                user_id,
+                &username,
+                None,
+                Some(strm_file_id),
+                &title,
+                &src.provider,
+                &client,
+                "failed",
+                "挂载所属管理员未绑定对应网盘 CK，无法自动创建分享链接",
+                &ip,
+                &user_agent,
+            )
+            .await;
+            return Err(ApiError::bad_request(format!(
+                "挂载所属管理员尚未绑定 {} 网盘 CK，无法自动创建分享链接（源文件保持不动）",
+                src.provider
+            )));
+        };
+        let owner_plain = cloud::decrypt_cookie(&state.config.ck_secret, &owner_ct)?;
+        let share = match cloud_transfer::create_share(
+            state.config.cloud_driver_mock,
+            &src.provider,
+            &owner_plain,
+            &src.remote_file_id,
+            &src.remote_pickcode,
+            &src.remote_name,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                playback::record_play(
+                    &state.pool,
+                    user_id,
+                    &username,
+                    None,
+                    Some(strm_file_id),
+                    &title,
+                    &src.provider,
+                    &client,
+                    "failed",
+                    &format!("自动创建分享失败：{}", e.user_message()),
+                    &ip,
+                    &user_agent,
+                )
+                .await;
+                return Err(e);
+            }
+        };
+        // 仅把自动生成的分享链接缓存进数据库（不改动磁盘上的 .strm 文件，也不改动管理员网盘文件）
+        let _ = sqlx::query(
+            "UPDATE strm_files SET share_url = $1, access_code = $2, share_at = now() WHERE id = $3",
+        )
+        .bind(&share.share_url)
+        .bind(&share.access_code)
+        .bind(strm_file_id)
+        .execute(&state.pool)
+        .await;
+        (share.share_url, share.access_code)
+    };
+
+    // 2) 用户自己的网盘 CK（播放、转存、清理都只用用户自己的 CK，不触碰管理员网盘）
     let cookie_row: Option<(String,)> = sqlx::query_as(
         "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
     )
     .bind(user_id)
-    .bind(&provider)
+    .bind(&src.provider)
     .fetch_optional(&state.pool)
     .await?;
     let Some((ciphertext,)) = cookie_row else {
@@ -801,39 +850,32 @@ pub async fn public_strm_play(
             &state.pool,
             user_id,
             &username,
-            Some(media_id),
+            None,
             Some(strm_file_id),
-            &media_title,
-            &provider,
+            &title,
+            &src.provider,
             &client,
             "failed",
-            &format!("用户未绑定 {provider} 网盘 CK"),
+            &format!("用户未绑定 {} 网盘 CK", src.provider),
             &ip,
             &user_agent,
         )
         .await;
         return Err(ApiError::bad_request(format!(
-            "请先在「网盘账号」绑定 {provider} 网盘 CK，才能通过自己的网盘 302 播放"
+            "请先在「网盘账号」绑定 {} 网盘 CK，才能通过自己的网盘 302 播放",
+            src.provider
         )));
     };
     let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
 
-    // 复用未清理的网盘副本；没有则用该用户自己的 CK 自动转存资源分享链接
-    let receipt: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT status, remote_file_id, remote_pickcode FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
-    )
-    .bind(user_id)
-    .bind(media_id)
-    .fetch_optional(&state.pool)
-    .await?;
+    // 3) 复用用户自己网盘里未清理的副本；没有则用用户自己的 CK 把分享转存到用户网盘
+    let receipt = playback::find_strm_receipt(&state.pool, user_id, strm_file_id).await?;
     let (remote_file_id, remote_pickcode, transfer_note) = match receipt {
-        Some((st, fid, pc)) if st != "cleaned" && !fid.is_empty() => {
-            (fid, pc, "复用已有网盘副本")
-        }
+        Some((st, fid, pc)) if st != "cleaned" && !fid.is_empty() => (fid, pc, "复用已有网盘副本"),
         _ => {
             let result = match cloud_transfer::transfer_share(
                 state.config.cloud_driver_mock,
-                &provider,
+                &src.provider,
                 &plain_cookie,
                 &share_url,
                 &access_code,
@@ -846,10 +888,10 @@ pub async fn public_strm_play(
                         &state.pool,
                         user_id,
                         &username,
-                        Some(media_id),
+                        None,
                         Some(strm_file_id),
-                        &media_title,
-                        &provider,
+                        &title,
+                        &src.provider,
                         &client,
                         "failed",
                         &format!("自动转存失败：{}", e.user_message()),
@@ -860,20 +902,15 @@ pub async fn public_strm_play(
                     return Err(e);
                 }
             };
-            sqlx::query(
-                "INSERT INTO user_media_receipts (user_id, media_id, status, remote_file_id, remote_name, remote_pickcode, transferred_at) \
-                 VALUES ($1, $2, 'received', $3, $4, $5, now()) \
-                 ON CONFLICT (user_id, media_id) DO UPDATE SET \
-                     status = 'received', received_at = now(), watched_at = NULL, cleaned_at = NULL, \
-                     remote_file_id = EXCLUDED.remote_file_id, remote_name = EXCLUDED.remote_name, \
-                     remote_pickcode = EXCLUDED.remote_pickcode, transferred_at = now(), updated_at = now()",
+            playback::upsert_strm_receipt(
+                &state.pool,
+                user_id,
+                strm_file_id,
+                &src.provider,
+                &result.remote_file_id,
+                &result.remote_name,
+                &result.remote_pickcode,
             )
-            .bind(user_id)
-            .bind(media_id)
-            .bind(&result.remote_file_id)
-            .bind(&result.remote_name)
-            .bind(&result.remote_pickcode)
-            .execute(&state.pool)
             .await?;
             (
                 result.remote_file_id,
@@ -883,9 +920,10 @@ pub async fn public_strm_play(
         }
     };
 
+    // 4) 用用户自己的 CK 换取最新直链 → 302
     let info = match cloud_transfer::play_url(
         state.config.cloud_driver_mock,
-        &provider,
+        &src.provider,
         &plain_cookie,
         &remote_file_id,
         &remote_pickcode,
@@ -898,10 +936,10 @@ pub async fn public_strm_play(
                 &state.pool,
                 user_id,
                 &username,
-                Some(media_id),
+                None,
                 Some(strm_file_id),
-                &media_title,
-                &provider,
+                &title,
+                &src.provider,
                 &client,
                 "failed",
                 &format!("获取直链失败：{}", e.user_message()),
@@ -917,10 +955,10 @@ pub async fn public_strm_play(
         &state.pool,
         user_id,
         &username,
-        Some(media_id),
+        None,
         Some(strm_file_id),
-        &media_title,
-        &provider,
+        &title,
+        &src.provider,
         &client,
         "played",
         &format!("{transfer_note}，302 跳转到用户网盘直链"),
@@ -929,4 +967,95 @@ pub async fn public_strm_play(
     )
     .await;
     redirect_response(&info.url)
+}
+
+/// 标记某条 STRM 资源已看完（只更新当前用户自己的网盘副本收据）。
+pub async fn strm_watched(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(strm_file_id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("media:read")?;
+    let changed =
+        playback::mark_strm_receipt_status(&state.pool, actor.id, strm_file_id, "watched").await?;
+    if !changed {
+        return Err(ApiError::bad_request(
+            "还没有你自己的网盘副本（请先播放一次，或副本已清理）",
+        ));
+    }
+    Ok(Json(json!({ "ok": true, "status": "watched" })))
+}
+
+/// 看完清理：只删除当前用户自己网盘里的副本（用用户自己的 CK + 用户自己的副本标识）；
+/// 管理员网盘的源文件、其他用户的副本一律不动。
+pub async fn strm_cleanup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(strm_file_id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("media:read")?;
+    let Some(src) = playback::load_strm_source(&state.pool, strm_file_id).await? else {
+        return Err(ApiError::not_found("STRM 记录不存在"));
+    };
+    let Some((status, remote_file_id, _pickcode)) =
+        playback::find_strm_receipt(&state.pool, actor.id, strm_file_id).await?
+    else {
+        return Err(ApiError::bad_request("还没有你自己的网盘副本，无需清理"));
+    };
+    if status == "cleaned" || remote_file_id.trim().is_empty() {
+        return Err(ApiError::bad_request("你网盘里的该副本已清理或不存在"));
+    }
+    // 安全保护：要删除的必须是用户自己的副本，绝不能等于管理员网盘里的源文件标识
+    if !src.remote_file_id.trim().is_empty()
+        && remote_file_id.trim() == src.remote_file_id.trim()
+    {
+        return Err(ApiError::bad_request(
+            "检测到副本标识与管理员的源文件相同，为保护管理员网盘已拒绝清理",
+        ));
+    }
+    let cookie: Option<(String,)> = sqlx::query_as(
+        "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
+    )
+    .bind(actor.id)
+    .bind(&src.provider)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((ciphertext,)) = cookie else {
+        return Err(ApiError::bad_request(format!(
+            "请先绑定 {} 网盘 CK，才能清理你自己网盘里的副本",
+            src.provider
+        )));
+    };
+    let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    cloud_transfer::delete_file(
+        state.config.cloud_driver_mock,
+        &src.provider,
+        &plain_cookie,
+        &remote_file_id,
+    )
+    .await?;
+    playback::mark_strm_receipt_status(&state.pool, actor.id, strm_file_id, "cleaned").await?;
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "play.strm_cleanup",
+        "strm",
+        &strm_file_id.to_string(),
+        &format!(
+            "看完清理：删除本人 {} 网盘里的 STRM 副本（管理员源文件保持不动）",
+            src.provider
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": true,
+        "status": "cleaned",
+        "remote_deleted": true,
+        "provider": src.provider,
+        "admin_source_untouched": true
+    })))
 }

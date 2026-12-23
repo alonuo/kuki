@@ -94,6 +94,14 @@ pub struct PlayInfo {
     pub mock: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareResult {
+    /// 分享页链接（形如 https://115cdn.com/s/xxxx 或 https://www.123pan.com/s/xxxx.html）
+    pub share_url: String,
+    /// 提取码（无提取码时为空串）
+    pub access_code: String,
+}
+
 /// 从分享链接中提取分享码：兼容 `https://115cdn.com/s/xxxx`、`https://www.123pan.com/s/xxxx.html` 等形态。
 pub fn extract_share_code(share_url: &str) -> Result<String, ApiError> {
     let trimmed = share_url.trim();
@@ -143,6 +151,41 @@ pub async fn transfer_share(
     match provider {
         "115" => transfer_115(cookie, &share_code, access_code).await,
         "123" => transfer_123(cookie, &share_code, access_code).await,
+        _ => Err(ApiError::bad_request("不支持的网盘类型")),
+    }
+}
+
+/// 为网盘里的文件创建分享链接（STRM 资源分享：由面板用挂载所属管理员的 CK 自动创建，
+/// 结果缓存到 `strm_files.share_url` / `access_code`，同一个文件只需创建一次）。
+pub async fn create_share(
+    mock_driver: bool,
+    provider: &str,
+    cookie: &str,
+    remote_file_id: &str,
+    remote_pickcode: &str,
+    file_name: &str,
+) -> Result<ShareResult, ApiError> {
+    let provider = cloud::validate_provider(provider)?;
+    let fid = remote_file_id.trim();
+    if fid.is_empty() {
+        return Err(ApiError::bad_request("缺少远端文件标识，无法创建分享链接"));
+    }
+    if mock_driver {
+        let h = short_hash(&format!("share|{provider}|{fid}"));
+        return Ok(match provider {
+            "115" => ShareResult {
+                share_url: format!("https://115cdn.com/s/mock{h}"),
+                access_code: h[..4].to_string(),
+            },
+            _ => ShareResult {
+                share_url: format!("https://www.123pan.com/s/mock-{h}.html"),
+                access_code: String::new(),
+            },
+        });
+    }
+    match provider {
+        "115" => create_share_115(cookie, fid, remote_pickcode).await,
+        "123" => create_share_123(cookie, fid, file_name).await,
         _ => Err(ApiError::bad_request("不支持的网盘类型")),
     }
 }
@@ -642,6 +685,70 @@ async fn delete_115(cookie: &str, fid: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// 115 创建分享：`POST webapi.115.com/share/send`（form：user_id / ignore_warn / file_ids）。
+async fn create_share_115(
+    cookie: &str,
+    fid: &str,
+    _remote_pickcode: &str,
+) -> Result<ShareResult, ApiError> {
+    let client = http_client()?;
+    let uid = cookie_get(cookie, "UID")
+        .ok_or_else(|| ApiError::bad_request("115 网盘 CK 中缺少 UID，无法自动创建分享链接"))?;
+    let form = format!(
+        "user_id={}&ignore_warn=1&file_ids={}",
+        url_encode(&uid),
+        url_encode(fid)
+    );
+    let resp = client
+        .post("https://webapi.115.com/share/send")
+        .header("Cookie", cookie)
+        .header("User-Agent", UA_115)
+        .header("Accept", "application/json;charset=UTF-8")
+        .header("Referer", "https://115cdn.com/")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form)
+        .send()
+        .await
+        .map_err(|e| ApiError::BadGateway(format!("请求 115 创建分享失败：{e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ApiError::BadGateway(format!(
+            "115 创建分享返回 HTTP {}（Cookie 可能已失效）",
+            status.as_u16()
+        )));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::BadGateway(format!("解析 115 创建分享响应失败：{e}")))?;
+    if !is_state_ok(&body) {
+        return Err(ApiError::BadGateway(format!(
+            "115 创建分享失败：{}",
+            api_message(&body, "未知错误")
+        )));
+    }
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    let share_code = data
+        .get("share_code")
+        .and_then(value_to_string)
+        .or_else(|| body.get("share_code").and_then(value_to_string))
+        .unwrap_or_default();
+    if share_code.trim().is_empty() {
+        return Err(ApiError::BadGateway(
+            "115 未返回分享码（接口可能已调整），请稍后重试或改用手工分享".to_string(),
+        ));
+    }
+    let access_code = data
+        .get("receive_code")
+        .and_then(value_to_string)
+        .or_else(|| body.get("receive_code").and_then(value_to_string))
+        .unwrap_or_default();
+    Ok(ShareResult {
+        share_url: format!("https://115cdn.com/s/{}", share_code.trim()),
+        access_code: access_code.trim().to_string(),
+    })
+}
+
 // ============================ 123 ============================
 
 fn crc32_ieee(data: &[u8]) -> u32 {
@@ -1077,6 +1184,59 @@ async fn delete_123(cookie: &str, file_id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// 123 创建分享：`POST www.123pan.com/api/share/create`（JSON：shareName / expiration / fileIds / shareType）。
+async fn create_share_123(
+    cookie: &str,
+    file_id: &str,
+    file_name: &str,
+) -> Result<ShareResult, ApiError> {
+    let client = http_client()?;
+    let token = token_123(cookie)?;
+    let fid: i64 = file_id
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request("123 云盘的文件 ID 必须为数字"))?;
+    let name = if file_name.trim().is_empty() {
+        "STRM 资源分享"
+    } else {
+        file_name.trim()
+    };
+    let payload = json!({
+        "shareName": name,
+        "expiration": 0,
+        "fileIds": [fid],
+        "shareType": 1
+    });
+    let body = request_123(
+        &client,
+        reqwest::Method::POST,
+        "https://www.123pan.com/api/share/create",
+        &token,
+        Some(payload),
+    )
+    .await?;
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    let share_key = data
+        .get("ShareKey")
+        .and_then(value_to_string)
+        .or_else(|| data.get("shareKey").and_then(value_to_string))
+        .unwrap_or_default();
+    if share_key.trim().is_empty() {
+        return Err(ApiError::BadGateway(
+            "123 云盘未返回分享码（接口可能已调整），请稍后重试或改用手工分享".to_string(),
+        ));
+    }
+    let pwd = data
+        .get("SharePwd")
+        .and_then(value_to_string)
+        .or_else(|| data.get("sharePwd").and_then(value_to_string))
+        .unwrap_or_default();
+    Ok(ShareResult {
+        share_url: format!("https://www.123pan.com/s/{}.html", share_key.trim()),
+        access_code: pwd.trim().to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1216,5 +1376,30 @@ mod tests {
         assert!(is_state_ok(&json!({ "state": true })));
         assert!(!is_state_ok(&json!({ "state": false })));
         assert!(is_state_ok(&json!({})));
+    }
+
+    #[tokio::test]
+    async fn mock_create_share_is_deterministic() {
+        let a = create_share(true, "115", "UID=1", "f_movie_1", "", "流浪地球.mkv")
+            .await
+            .unwrap();
+        let b = create_share(true, "115", "UID=1", "f_movie_1", "", "流浪地球.mkv")
+            .await
+            .unwrap();
+        assert_eq!(a.share_url, b.share_url);
+        assert!(a.share_url.starts_with("https://115cdn.com/s/mock"));
+        assert_eq!(a.access_code.len(), 4);
+        assert_eq!(
+            extract_share_code(&a.share_url).unwrap(),
+            a.share_url.rsplit('/').next().unwrap()
+        );
+        let c = create_share(true, "123", "t", "12345", "", "x.mkv")
+            .await
+            .unwrap();
+        assert!(c.share_url.starts_with("https://www.123pan.com/s/mock-"));
+        assert!(c.share_url.ends_with(".html"));
+        assert!(extract_share_code(&c.share_url).is_ok());
+        assert!(create_share(true, "115", "UID=1", "", "", "").await.is_err());
+        assert!(create_share(false, "aliyun", "c", "1", "", "").await.is_err());
     }
 }
