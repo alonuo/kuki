@@ -216,7 +216,7 @@ pub fn CloudPage() -> impl IntoView {
                                         match api::bind_cloud_cookie(p_bind, &cookie).await {
                                             Ok(_) => {
                                                 set_busy.set(false);
-                                                val.set(String::new());
+                                                set_val.set(String::new());
                                                 set_msg.set(format!("{label} CK 已保存"));
                                                 reload();
                                             }
