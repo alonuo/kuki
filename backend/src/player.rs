@@ -235,9 +235,8 @@ pub fn emby_api_key(ck_secret: &str, row: &PlayerRow) -> Result<String, ApiError
 }
 
 fn emby_client() -> Result<reqwest::Client, ApiError> {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
+    crate::http::client(12)
+        .map(|c| c.clone())
         .map_err(|e| ApiError::internal(format!("创建 HTTP 客户端失败：{e}")))
 }
 

@@ -236,6 +236,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - 登录接口已按 IP 限流（`LOGIN_RATE_LIMIT_MAX` / `LOGIN_RATE_LIMIT_WINDOW_SECS`，超限返回 429）；公网部署仍建议叠加反向代理限流
 - 忘记密码目前把令牌写入日志；接入真实邮件服务后即可去掉 `EXPOSE_RESET_TOKEN`
 - 审计日志与登录限流默认使用 TCP 对端地址；仅当 `TRUST_PROXY_HEADERS=true`（开发/测试默认启用，生产默认关闭）时才采信 `x-forwarded-for`，且由服务端中间件写入内部头，客户端伪造的同名头会被覆盖
+- 性能与稳定性：外部 HTTP 请求复用共享连接池（`backend/src/http.rs`，避免每次请求重建 TLS/连接池）；后台每小时清理过期会话与过期/已用重置令牌；STRM 调度跳过仍在运行的任务并使用 RAII 锁守卫（任务 panic 也不会永久卡死）；登录/忘记密码限流、管理员角色查询与过期清理均有索引（迁移 0019）
 - 前端尚未做路由持久化（刷新后回到默认页），可按需接入 `leptos_router`
 
 ## 网盘 CK 绑定与影视资源

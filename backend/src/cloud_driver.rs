@@ -1,4 +1,3 @@
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,9 +23,8 @@ pub struct CloudEntry {
 }
 
 fn http_client() -> Result<reqwest::Client, ApiError> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
+    crate::http::client(15)
+        .map(|c| c.clone())
         .map_err(|e| ApiError::internal(format!("初始化 HTTP 客户端失败：{e}")))
 }
 

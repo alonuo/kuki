@@ -278,9 +278,7 @@ async fn alipay_request(
         .map_err(|e| ApiError::internal(format!("支付宝签名失败：{e}")))?;
     params.insert("sign".into(), sign);
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
+    let client = crate::http::client(20)
         .map_err(|e| ApiError::internal(format!("初始化 HTTP 客户端失败：{e}")))?;
     let resp = client
         .post(&cfg.alipay_gateway)

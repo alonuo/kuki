@@ -7,6 +7,7 @@ mod config;
 mod crypto_m115;
 mod db_admin;
 mod error;
+mod http;
 mod mail;
 mod models;
 mod pay;
@@ -113,6 +114,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         crate::strm::scheduler_loop(scheduler_state).await;
     });
 
+    // 后台维护任务：定期清理过期会话与重置令牌，避免表无限增长
+    let maintenance_state = state.clone();
+    tokio::spawn(async move {
+        maintenance_loop(maintenance_state).await;
+    });
+
     let api = routes::api_router().layer(middleware::from_fn(routes::csrf_guard));
 
     let dist = std::path::PathBuf::from(&state.config.frontend_dist);
@@ -159,6 +166,7 @@ async fn connect_pool(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::erro
         .application_name("yunmu");
     match PgPoolOptions::new()
         .max_connections(10)
+        .acquire_timeout(std::time::Duration::from_secs(10))
         .connect_with(opts.clone())
         .await
     {
@@ -177,6 +185,7 @@ async fn connect_pool(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::erro
             create_database(&opts, &db_name).await?;
             let pool = PgPoolOptions::new()
                 .max_connections(10)
+                .acquire_timeout(std::time::Duration::from_secs(10))
                 .connect_with(opts)
                 .await?;
             tracing::info!("数据库 '{db_name}' 已自动创建并连接");
@@ -401,4 +410,39 @@ fn random_admin_password() -> String {
 #[allow(dead_code)]
 fn _keep_get_import() -> axum::routing::MethodRouter<AppState> {
     get(|| async { "ok" })
+}
+
+/// 后台维护循环：启动时立即执行一次，之后每小时清理过期会话与过期/已用的重置令牌。
+async fn maintenance_loop(state: AppState) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        if let Err(e) = cleanup_expired(&state.pool).await {
+            tracing::warn!("清理过期会话/重置令牌失败：{e}");
+        }
+    }
+}
+
+async fn cleanup_expired(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    let sessions = sqlx::query("DELETE FROM sessions WHERE expires_at < now()")
+        .execute(pool)
+        .await?;
+    let tokens = sqlx::query(
+        "DELETE FROM password_reset_tokens \
+         WHERE expires_at < now() - interval '1 day' \
+            OR (used_at IS NOT NULL AND used_at < now() - interval '1 day')",
+    )
+    .execute(pool)
+    .await?;
+    let expired_sessions = sessions.rows_affected();
+    let expired_reset_tokens = tokens.rows_affected();
+    if expired_sessions + expired_reset_tokens > 0 {
+        tracing::info!(
+            expired_sessions,
+            expired_reset_tokens,
+            "已清理过期会话/重置令牌"
+        );
+    }
+    Ok(())
 }

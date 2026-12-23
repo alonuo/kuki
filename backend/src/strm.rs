@@ -503,7 +503,7 @@ pub fn prev_scheduled_at(
 async fn throttle_cloud() {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let wait = {
-        let mut guard = LAST.lock().unwrap();
+        let mut guard = LAST.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
         let gap = Duration::from_millis(500);
         let wait = match *guard {
@@ -590,6 +590,7 @@ fn due_kind(job: &StrmJob, now_utc: DateTime<Utc>) -> Due {
 /// 到点（全量刷新直链）或到达实时监测间隔（增量比对）才真正执行任务。
 pub async fn scheduler_loop(state: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(20));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
         let sql = format!("SELECT {JOB_COLS} FROM strm_jobs WHERE enabled = true");
@@ -607,6 +608,10 @@ pub async fn scheduler_loop(state: AppState) {
                 Due::Realtime => "realtime",
                 Due::No => continue,
             };
+            // 任务仍在运行（例如上一轮同步耗时较长）时跳过本轮调度，避免堆积无意义的冲突日志/任务
+            if lock_running_set().contains(&job.id) {
+                continue;
+            }
             let st = state.clone();
             let jid = job.id;
             tokio::spawn(async move {
@@ -785,12 +790,8 @@ async fn download_poster(url: &str, dest: &Path) -> bool {
     if dest.exists() {
         return true;
     }
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return false,
+    let Ok(client) = crate::http::client(20) else {
+        return false;
     };
     match client.get(url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.bytes().await {
@@ -816,17 +817,29 @@ fn running_set() -> &'static Mutex<HashSet<i64>> {
     SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+fn lock_running_set() -> std::sync::MutexGuard<'static, HashSet<i64>> {
+    running_set().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 任务运行标记的 RAII 守卫：即使任务 panic 也会在栈展开时移除标记，避免任务永久卡在“运行中”。
+struct RunningGuard(i64);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        lock_running_set().remove(&self.0);
+    }
+}
+
 /// 手动 / 调度 / 实时监测统一入口（同一任务串行执行）。
 pub async fn run_job(state: &AppState, job_id: i64, trigger: &str) -> Result<RunSummary, ApiError> {
     {
-        let mut set = running_set().lock().unwrap();
+        let mut set = lock_running_set();
         if !set.insert(job_id) {
             return Err(ApiError::conflict("该同步任务正在运行中，请稍后再试"));
         }
     }
-    let result = run_job_inner(state, job_id, trigger).await;
-    running_set().lock().unwrap().remove(&job_id);
-    result
+    let _guard = RunningGuard(job_id);
+    run_job_inner(state, job_id, trigger).await
 }
 
 async fn run_job_inner(

@@ -1,4 +1,3 @@
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -95,9 +94,8 @@ pub fn build_search_url(media_type: &str, query: &str) -> String {
 
 /// 调用 TMDB v3 搜索接口。`api_key` 为 v3 API Key，或 v4 Read Access Token（JWT，以 eyJ 开头，走 Bearer 头）。
 fn http_client() -> Result<reqwest::Client, ApiError> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
+    crate::http::client(10)
+        .map(|c| c.clone())
         .map_err(|e| ApiError::internal(format!("初始化 HTTP 客户端失败：{e}")))
 }
 

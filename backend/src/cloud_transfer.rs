@@ -36,9 +36,8 @@ const API_123_SAVE_TASK: &str = "https://yun.123pan.com/api/restful/goapi/v1/fil
 const FOLDER_115: &str = "面板转存";
 
 fn http_client() -> Result<reqwest::Client, ApiError> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
+    crate::http::client(20)
+        .map(|c| c.clone())
         .map_err(|e| ApiError::internal(format!("初始化 HTTP 客户端失败：{e}")))
 }
 
