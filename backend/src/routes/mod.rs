@@ -11,6 +11,7 @@ pub mod strm;
 pub mod pay;
 pub mod db;
 pub mod players;
+pub mod play_api;
 
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
@@ -136,19 +137,22 @@ pub fn api_router() -> Router<AppState> {
         .route("/players/emby/sessions", get(players::emby_sessions))
         .route("/play/links", post(players::create_play_link))
         .route("/play/{token}", get(players::public_play))
-        .route("/play/strm", get(players::list_strm_play))
-        .route("/play/key/rotate", post(players::rotate_play_key))
-        .route("/play/records", get(players::list_play_records))
-        .route("/play/u/{play_key}/strm/{strm_file_id}", get(players::public_strm_play))
+        .route("/play/strm", get(play_api::list_strm_play))
+        .route("/play/key/rotate", post(play_api::rotate_play_key))
+        .route("/play/records", get(play_api::list_play_records))
+        .route(
+            "/play/u/{play_key}/strm/{strm_file_id}",
+            get(play_api::public_strm_play),
+        )
         .route(
             "/play/strm/{strm_file_id}/watched",
-            post(players::strm_watched),
+            post(play_api::strm_watched),
         )
         .route(
             "/play/strm/{strm_file_id}/cleanup",
-            post(players::strm_cleanup),
+            post(play_api::strm_cleanup),
         )
-        .route("/strm/jobs/{id}/prewarm", post(players::prewarm_strm_job))
+        .route("/strm/jobs/{id}/prewarm", post(play_api::prewarm_strm_job))
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route("/db/connection", get(db::get_connection))
         .route("/db/connection/test", post(db::test_connection))
