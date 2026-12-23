@@ -226,7 +226,7 @@ pub fn CloudPage() -> impl IntoView {
                                             }
                                         }
                                     });
-                                }}>"保存 CK"</button>
+                                }>"保存 CK"</button>
                                 <button type="button" class="btn btn-danger" on:click=move |_| {
                                     set_err.set(String::new());
                                     set_msg.set(String::new());
@@ -239,7 +239,7 @@ pub fn CloudPage() -> impl IntoView {
                                             Err(e) => set_err.set(e),
                                         }
                                     });
-                                }}>"解绑"</button>
+                                }>"解绑"</button>
                             </div>
                         </div>
                     }
