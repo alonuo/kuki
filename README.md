@@ -104,6 +104,7 @@ docker run -d --name user-panel -p 3000:3000 \
 | `COOKIE_SECURE` | 生产模式 `true` | 会话 Cookie 是否带 `Secure`（HTTPS 部署时开启） |
 | `CK_ENCRYPTION_KEY` | 开发默认值；生产必填 | 加密网盘 CK 的密钥材料（任意高强度随机字符串，经 SHA-256 派生 AES-256 密钥） |
 | `TMDB_API_KEY` | 空 | TMDB API Key（v3 key 或 v4 Read Access Token）；配置后管理员才能使用 TMDB 刮削 |
+| `CLOUD_DRIVER_MOCK` | `false` | 仅开发/测试：网盘挂载浏览返回内置演示目录树；`APP_ENV=production` 时启用会启动失败 |
 
 ## API 一览
 
@@ -143,6 +144,11 @@ docker run -d --name user-panel -p 3000:3000 \
 | POST | `/api/media/{id}/watched` | `media:read` | 标记已看完（receipt=watched） |
 | POST | `/api/media/{id}/cleanup` | `media:read` | 看完后清理：仅清理当前用户自己的副本（receipt=cleaned），不影响管理员资源或其他用户 |
 | GET | `/api/tmdb/search?query=&media_type=movie\|tv` | `media:manage` | TMDB 刮削搜索（未配置 TMDB_API_KEY 返回 503） |
+| GET | `/api/mounts` | `cloud:mount` | 挂载列表 |
+| POST | `/api/mounts` | `cloud:mount` | 新建挂载（`name` / `provider` / `remote_root` / `mount_path`） |
+| PUT | `/api/mounts/{id}` | `cloud:mount` | 编辑 / 停用 / 启用挂载 |
+| DELETE | `/api/mounts/{id}` | `cloud:mount` | 删除挂载记录（不删除网盘文件） |
+| GET | `/api/mounts/{id}/ls?dir=` | `cloud:mount` + 已绑定对应 CK | 只读浏览挂载目录（未配置演示模式时访问真实网盘） |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -183,3 +189,13 @@ docker run -d --name user-panel -p 3000:3000 \
   - `POST /api/media/{id}/watched`：标记自己已看完（仅更新自己的接收记录）。
   - `POST /api/media/{id}/cleanup`：仅允许在「已看完」后执行；**只清理当前用户自己的接收副本**（SQL 限定 `WHERE user_id = 当前用户`），不会删除管理员的资源、分享链接或网盘内容，也不影响其他用户；接口返回 `scope: "user_receipt_only"` 并写入审计日志 `media.cleanup`。
   - 清理后如想再看，可重新「接收资源」（状态回到 `received`）。
+
+## 管理员网盘挂载
+
+- **挂载模型**：管理员通过 `POST /api/mounts` 把自己 115 / 123 网盘中的某个目录（`remote_root`，根目录为 `0`）映射成面板里的只读挂载（`mount_path`，如 `/115-电影`），可编辑、停用/启用、删除。**删除挂载只移除本地挂载记录，不会删除网盘里的任何文件**（响应 `remote_untouched: true`）。
+- **浏览目录**：`GET /api/mounts/{id}/ls?dir=<远端目录ID>` 使用当前管理员本人绑定的对应网盘 CK（AES-256-GCM 解密后仅在内存中使用）调用网盘驱动列出目录内容，返回 `entries[]`（id / name / is_dir / size / modified）与 `read_only: true`；未绑定 CK、挂载停用或不存在分别返回 400 / 400 / 404。
+- **权限**：新增 `cloud:mount`（仅 `admin` 角色默认拥有）；前端侧边栏出现「网盘挂载」页，可新建/编辑/停用/删除挂载并逐级进入目录、查看文件名/大小/修改时间。
+- **驱动实现**（`backend/src/cloud_driver.rs`）：
+  - 115：`webapi.115.com/files` 文件列表接口；123：`www.123pan.com/api/file/list/new` 接口。两者均为网页端接口而非官方开放平台，字段可能随官方改版变化，代码集中在 `list_115` / `list_123` 两个函数内便于单点调整。
+  - 开发 / 测试：设置 `CLOUD_DRIVER_MOCK=true` 后返回内置演示目录树（电影 / 剧集示例文件），不访问真实网盘；**生产环境（`APP_ENV=production`）禁止启用该开关**，否则启动失败。
+- 如需把远端挂载目录真正"映射为本地文件系统"或做 WebDAV / 直链播放，可在该驱动层之上接入 FUSE 或官方开放平台；当前实现定位为后端只读目录浏览器 + 挂载管理。

@@ -116,3 +116,34 @@ pub struct TmdbItem {
     pub release_date: String,
     pub vote_average: f64,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudMountDto {
+    pub id: i64,
+    pub name: String,
+    pub provider: String,
+    pub remote_root: String,
+    pub mount_path: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudEntry {
+    pub id: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: i64,
+    pub modified: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudLsResp {
+    pub mount_id: i64,
+    #[serde(default)]
+    pub mount_name: String,
+    pub provider: String,
+    pub dir: String,
+    pub entries: Vec<CloudEntry>,
+}

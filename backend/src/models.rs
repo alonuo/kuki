@@ -108,3 +108,15 @@ pub struct FetchResp {
     pub share_url: String,
     pub access_code: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudMountDto {
+    pub id: i64,
+    pub name: String,
+    pub provider: String,
+    pub remote_root: String,
+    pub mount_path: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}

@@ -17,6 +17,8 @@ pub struct Config {
     pub ck_secret: String,
     /// TMDB API Key（v3 key 或 v4 Read Access Token）；未配置时刮削接口返回 503
     pub tmdb_api_key: Option<String>,
+    /// 开发/测试用：网盘挂载浏览使用内置演示目录树（生产环境禁止启用）
+    pub cloud_driver_mock: bool,
 }
 
 fn env_bool(name: &str) -> Option<bool> {
@@ -54,6 +56,12 @@ impl Config {
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
+        let cloud_driver_mock = env_bool("CLOUD_DRIVER_MOCK").unwrap_or(false);
+        if cloud_driver_mock && is_prod {
+            return Err(
+                "生产环境禁止启用 CLOUD_DRIVER_MOCK（仅用于开发/测试的演示网盘驱动）".to_string(),
+            );
+        }
 
         let ck_secret = match env::var("CK_ENCRYPTION_KEY") {
             Ok(value) if !value.trim().is_empty() => value,
@@ -78,6 +86,7 @@ impl Config {
             admin_password,
             ck_secret,
             tmdb_api_key,
+            cloud_driver_mock,
         })
     }
 }

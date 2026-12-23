@@ -36,6 +36,7 @@ jobs:
       ADMIN_PASSWORD: Admin@12345
       EXPOSE_RESET_TOKEN: "true"
       CK_ENCRYPTION_KEY: ci-cookie-encryption-key-please-change-0123456789
+      CLOUD_DRIVER_MOCK: "true"
     defaults:
       run:
         working-directory: backend

@@ -2,6 +2,7 @@ use leptos::*;
 
 use crate::{
     api,
+    mount_page::MountPage,
     pages::{CloudPage, MediaAdminPage, MediaPage},
     types::*,
 };
@@ -280,6 +281,7 @@ enum Page {
     Media,
     Cloud,
     MediaAdmin,
+    Mount,
     Users,
     Roles,
     Audit,
@@ -292,6 +294,7 @@ fn Shell(me: Me) -> impl IntoView {
     let perms = me.permissions.clone();
     let can_media = perms.iter().any(|p| p == "media:read");
     let can_media_admin = perms.iter().any(|p| p == "media:manage");
+    let can_mount = perms.iter().any(|p| p == "cloud:mount");
     let can_users = perms.iter().any(|p| p == "user:read");
     let can_roles = perms.iter().any(|p| p == "role:manage");
     let can_audit = perms.iter().any(|p| p == "audit:read");
@@ -351,6 +354,11 @@ fn Shell(me: Me) -> impl IntoView {
                             <span class="nav-ico">"🎞"</span>"资源管理"
                         </button>
                     })}
+                    {can_mount.then(|| view! {
+                        <button type="button" class=move || nav_class(Page::Mount) on:click=move |_| set_page.set(Page::Mount)>
+                            <span class="nav-ico">"🗂"</span>"网盘挂载"
+                        </button>
+                    })}
                     {can_users.then(|| view! {
                         <button type="button" class=move || nav_class(Page::Users) on:click=move |_| set_page.set(Page::Users)>
                             <span class="nav-ico">"👥"</span>"用户管理"
@@ -386,6 +394,7 @@ fn Shell(me: Me) -> impl IntoView {
                 {move || match page.get() {
                     Page::Media if can_media => view! { <MediaPage/> }.into_view(),
                     Page::MediaAdmin if can_media_admin => view! { <MediaAdminPage/> }.into_view(),
+                    Page::Mount if can_mount => view! { <MountPage/> }.into_view(),
                     Page::Cloud => view! { <CloudPage/> }.into_view(),
                     Page::Users if can_users => view! { <UsersPage/> }.into_view(),
                     Page::Roles if can_roles => view! { <RolesPage/> }.into_view(),

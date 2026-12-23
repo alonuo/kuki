@@ -5,6 +5,7 @@ pub mod media;
 pub mod roles;
 pub mod users;
 pub mod tmdb;
+pub mod mounts;
 
 use axum::{
     extract::Request,
@@ -58,6 +59,12 @@ pub fn api_router() -> Router<AppState> {
         .route("/media/{id}/receive", post(media::receive_media))
         .route("/media/{id}/watched", post(media::mark_watched))
         .route("/media/{id}/cleanup", post(media::cleanup_media))
+        .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
+        .route(
+            "/mounts/{id}",
+            put(mounts::update_mount).delete(mounts::delete_mount),
+        )
+        .route("/mounts/{id}/ls", get(mounts::ls_mount))
 }
 
 async fn health() -> Json<serde_json::Value> {

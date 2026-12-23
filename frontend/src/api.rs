@@ -380,3 +380,57 @@ pub async fn tmdb_search(query: &str, media_type: &str) -> Result<Vec<TmdbItem>,
         .unwrap_or_default();
     get_json(&format!("/api/tmdb/search?query={q}&media_type={t}")).await
 }
+
+// ---------------- 网盘挂载（管理员） ----------------
+
+pub async fn list_mounts() -> Result<Vec<CloudMountDto>, String> {
+    get_json("/api/mounts").await
+}
+
+pub async fn create_mount(
+    name: &str,
+    provider: &str,
+    remote_root: &str,
+    mount_path: &str,
+) -> Result<CloudMountDto, String> {
+    send_json(
+        Request::post("/api/mounts"),
+        &serde_json::json!({
+            "name": name,
+            "provider": provider,
+            "remote_root": remote_root,
+            "mount_path": mount_path
+        }),
+    )
+    .await
+}
+
+pub async fn update_mount(
+    id: i64,
+    name: &str,
+    remote_root: &str,
+    mount_path: &str,
+    status: &str,
+) -> Result<CloudMountDto, String> {
+    send_json(
+        Request::put(&format!("/api/mounts/{id}")),
+        &serde_json::json!({
+            "name": name,
+            "remote_root": remote_root,
+            "mount_path": mount_path,
+            "status": status
+        }),
+    )
+    .await
+}
+
+pub async fn delete_mount(id: i64) -> Result<(), String> {
+    ok_unit(send_empty::<serde_json::Value>(Request::delete(&format!("/api/mounts/{id}"))).await)
+}
+
+pub async fn ls_mount(id: i64, dir: &str) -> Result<CloudLsResp, String> {
+    let d = js_sys::encode_uri_component(dir)
+        .as_string()
+        .unwrap_or_default();
+    get_json(&format!("/api/mounts/{id}/ls?dir={d}")).await
+}

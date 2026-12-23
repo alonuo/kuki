@@ -81,7 +81,7 @@ expect_eq "$code" "403" "missing csrf header rejected"
 login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
 expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
 expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
-  "audit:read,media:manage,media:read,role:manage,user:read,user:write" "admin has all permissions"
+  "audit:read,cloud:mount,media:manage,media:read,role:manage,user:read,user:write" "admin has all permissions"
 
 # 4. 注册 alice（普通用户，自动登录）
 reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
@@ -266,6 +266,46 @@ expect_eq "$code" "403" "regular user cannot use tmdb search"
 code=$(status_code "$ADMIN_JAR" GET "/api/tmdb/search?query=test&media_type=movie")
 expect_eq "$code" "503" "tmdb search without api key returns 503"
 
+# 14d. 网盘挂载（仅 cloud:mount 管理员；CI 开启 CLOUD_DRIVER_MOCK=true 使用演示目录树）
+code=$(status_code "$ALICE_JAR" GET /api/mounts)
+expect_eq "$code" "403" "regular user cannot manage mounts"
+
+mt=$(post_json "$ADMIN_JAR" POST /api/mounts '{"name":"115 电影库","provider":"115","remote_root":"0","mount_path":"/115-电影"}')
+MOUNT_ID=$(echo "$mt" | jq -r .id)
+expect_eq "$(echo "$mt" | jq -r .status)" "mounted" "admin creates 115 mount"
+
+# 管理员尚未绑定 115 CK 时浏览应被拒绝
+code=$(status_code "$ADMIN_JAR" GET "/api/mounts/$MOUNT_ID/ls")
+expect_eq "$code" "400" "browse mount without admin ck rejected"
+
+# 管理员绑定自己的 115 CK 后可只读浏览演示目录树
+adminbind=$(post_json "$ADMIN_JAR" PUT /api/me/cloud/115 '{"cookie":"UID=90001_Admin; CID=admincid123; SEID=adminseid456"}')
+expect_eq "$(echo "$adminbind" | jq -r .provider)" "115" "admin binds 115 cookie"
+rootls=$(api "$ADMIN_JAR" GET "/api/mounts/$MOUNT_ID/ls")
+expect_eq "$(echo "$rootls" | jq -r .read_only)" "true" "mount ls is read-only"
+expect_eq "$(echo "$rootls" | jq -r '[.entries[] | select(.is_dir)] | length')" "2" "mock mount root shows 2 dirs"
+expect_eq "$(echo "$rootls" | jq -r '.entries[] | select(.name=="电影") | .id')" "d_movies" "mock mount root has movie dir"
+expect_eq "$(echo "$rootls" | jq -r .dir)" "0" "mount ls defaults to remote root"
+sub=$(api "$ADMIN_JAR" GET "/api/mounts/$MOUNT_ID/ls?dir=d_movies")
+expect_eq "$(echo "$sub" | jq -r '.entries | length')" "2" "mock mount subdir lists 2 files"
+expect_eq "$(echo "$sub" | jq -r '.entries[0].is_dir')" "false" "subdir entries are files"
+expect_eq "$(echo "$sub" | jq -r '.entries[0].size > 0')" "true" "mock file has size"
+
+# 更新 / 停用 / 浏览被拒 / 重新启用
+upd=$(post_json "$ADMIN_JAR" PUT "/api/mounts/$MOUNT_ID" '{"name":"115 电影库（更新）","status":"disabled"}')
+expect_eq "$(echo "$upd" | jq -r .status)" "disabled" "admin disables mount"
+expect_eq "$(echo "$upd" | jq -r .name)" "115 电影库（更新）" "admin renames mount"
+code=$(status_code "$ADMIN_JAR" GET "/api/mounts/$MOUNT_ID/ls")
+expect_eq "$code" "400" "disabled mount cannot be browsed"
+en=$(post_json "$ADMIN_JAR" PUT "/api/mounts/$MOUNT_ID" '{"status":"mounted"}')
+expect_eq "$(echo "$en" | jq -r .status)" "mounted" "admin re-enables mount"
+
+# 删除挂载仅删除本地记录，远端不受影响
+delmnt=$(api "$ADMIN_JAR" DELETE "/api/mounts/$MOUNT_ID")
+expect_eq "$(echo "$delmnt" | jq -r .remote_untouched)" "true" "deleting mount leaves remote untouched"
+code=$(status_code "$ADMIN_JAR" GET "/api/mounts/$MOUNT_ID/ls")
+expect_eq "$code" "404" "deleted mount returns 404"
+
 cl=$(api "$ALICE_JAR" GET /api/me/cloud)
 expect_eq "$(echo "$cl" | jq -r 'length')" "2" "alice has two bound cookies"
 echo "$cl" | grep -q 'secret-seid-7890' && { echo "FAIL: full cookie leaked via list"; exit 1; }
@@ -309,7 +349,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2=$(api "$ADMIN2_JAR" GET "/api/audit?page=1&limit=100")
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete; do
   echo "$audit2" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done
