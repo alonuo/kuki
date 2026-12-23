@@ -1,0 +1,21 @@
+# 对接宿主机已有 PostgreSQL 的可选覆盖文件（scripts/docker-up.sh / .ps1 自动探测到本机 5432 时启用）：
+#   docker compose -f docker-compose.yml -f docker-compose.hostdb.yml up -d
+# 说明：
+# - db 服务被加上 bundled-db profile，默认不启动，省掉一个数据库容器；app 的 depends_on 变为可选
+# - 面板通过 host.docker.internal 访问宿主机 PostgreSQL；目标库 user_panel 不存在时会在启动时自动创建
+# - 若宿主机 PostgreSQL 的用户名 / 密码 / 端口不同，在 .env 中设置：
+#     HOST_PG_URL=postgres://用户名:密码@host.docker.internal:5432/user_panel
+# - 宿主机 PostgreSQL 需允许来自 Docker 网桥的连接（listen_addresses 包含 docker 网关或 '*'，
+#   并在 pg_hba.conf 放行该网段）；否则请去掉本覆盖文件，使用 Compose 内置 postgres 容器
+services:
+  db:
+    profiles: ["bundled-db"]
+  app:
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATABASE_URL: ${HOST_PG_URL:-postgres://postgres:postgres@host.docker.internal:5432/user_panel}

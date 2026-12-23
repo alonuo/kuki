@@ -45,12 +45,94 @@ fn env_bool(name: &str) -> Option<bool> {
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
 }
 
+fn env_non_empty(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// 仅保留 URL 非保留字符，其余（如 `@ : / ? # %`）做百分号编码。
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// 解析数据库连接串：
+/// 1. 显式 `DATABASE_URL` 优先；
+/// 2. 未设置时按 libpq 约定的 `PG*` 环境变量自动对接本机 PostgreSQL：
+///    `PGHOST` 默认 `127.0.0.1`、`PGPORT` 默认 `5432`、`PGUSER` 默认 `postgres`、
+///    `PGPASSWORD` 默认空、`PGDATABASE` 默认 `user_panel`。
+pub fn resolve_database_url(
+    explicit: Option<String>,
+    pg_host: Option<String>,
+    pg_port: Option<String>,
+    pg_user: Option<String>,
+    pg_password: Option<String>,
+    pg_database: Option<String>,
+) -> Result<String, String> {
+    if let Some(url) = explicit {
+        return Ok(url);
+    }
+    let host = pg_host.unwrap_or_else(|| "127.0.0.1".to_string());
+    let port_raw = pg_port.unwrap_or_else(|| "5432".to_string());
+    let port: u16 = port_raw
+        .parse()
+        .map_err(|_| format!("PGPORT 不是合法端口：{port_raw}"))?;
+    let user = pg_user.unwrap_or_else(|| "postgres".to_string());
+    let database = pg_database.unwrap_or_else(|| "user_panel".to_string());
+    let password = pg_password.unwrap_or_default();
+    let user_enc = percent_encode(&user);
+    let auth = if password.is_empty() {
+        user_enc
+    } else {
+        format!("{user_enc}:{}", percent_encode(&password))
+    };
+    let host_part = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    Ok(format!(
+        "postgres://{auth}@{host_part}:{port}/{}",
+        percent_encode(&database)
+    ))
+}
+
+/// 用于日志输出：隐藏连接串里的密码。
+pub fn mask_database_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let Some(at) = rest.rfind('@') else {
+        return url.to_string();
+    };
+    let (userinfo, hostpart) = rest.split_at(at);
+    let masked_user = match userinfo.split_once(':') {
+        Some((user, _)) => format!("{user}:***"),
+        None => userinfo.to_string(),
+    };
+    format!("{scheme}://{masked_user}{hostpart}")
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, String> {
-        let database_url = env::var("DATABASE_URL").map_err(|_| {
-            "缺少环境变量 DATABASE_URL（例如 postgres://postgres:postgres@localhost:5432/user_panel）"
-                .to_string()
-        })?;
+        let database_url = resolve_database_url(
+            env_non_empty("DATABASE_URL"),
+            env_non_empty("PGHOST"),
+            env_non_empty("PGPORT"),
+            env_non_empty("PGUSER"),
+            env_non_empty("PGPASSWORD"),
+            env_non_empty("PGDATABASE"),
+        )?;
         let app_env = env::var("APP_ENV").unwrap_or_else(|_| "development".into());
         let port = env::var("PORT")
             .ok()
@@ -334,5 +416,56 @@ mod tests {
         std::fs::write(&path, "  my-explicit-key  \n").unwrap();
         assert_eq!(load_or_create_secret_file(&path).unwrap(), "my-explicit-key");
         let _ = std::fs::remove_dir_all(&dir);
+
+    #[test]
+    fn database_url_resolution_and_masking() {
+        // 显式 DATABASE_URL 优先
+        let explicit = resolve_database_url(
+            Some("postgres://u:p@db:5432/x".to_string()),
+            Some("ignored".to_string()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(explicit, "postgres://u:p@db:5432/x");
+        // 未设置时按 PG* 自动对接本机 PostgreSQL
+        let auto = resolve_database_url(None, None, None, None, None, None).unwrap();
+        assert_eq!(auto, "postgres://postgres@127.0.0.1:5432/user_panel");
+        let custom = resolve_database_url(
+            None,
+            Some("db.local".to_string()),
+            Some("6543".to_string()),
+            Some("panel".to_string()),
+            Some("p@ss:/?#".to_string()),
+            Some("panel_db".to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            custom,
+            "postgres://panel:p%40ss%3A%2F%3F%23@db.local:6543/panel_db"
+        );
+        assert!(resolve_database_url(
+            None,
+            None,
+            Some("notaport".to_string()),
+            None,
+            None,
+            None
+        )
+        .is_err());
+        let ipv6 =
+            resolve_database_url(None, Some("::1".to_string()), None, None, None, None).unwrap();
+        assert!(ipv6.starts_with("postgres://postgres@[::1]:5432/"));
+        assert_eq!(
+            mask_database_url("postgres://postgres:secret@db:5432/user_panel"),
+            "postgres://postgres:***@db:5432/user_panel"
+        );
+        assert_eq!(
+            mask_database_url("postgres://postgres@127.0.0.1:5432/user_panel"),
+            "postgres://postgres@127.0.0.1:5432/user_panel"
+        );
+    }
     }
 }

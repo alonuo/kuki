@@ -402,3 +402,12 @@ pub struct DbActionResult {
     #[serde(default)]
     pub message: String,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbRestoreOutcomeDto {
+    pub ok: bool,
+    pub format: String,
+    pub tables: usize,
+    pub rows: usize,
+    pub message: String,
+}

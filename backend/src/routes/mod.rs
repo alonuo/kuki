@@ -12,7 +12,7 @@ pub mod pay;
 pub mod db;
 
 use axum::{
-    extract::Request,
+    extract::{DefaultBodyLimit, Request},
     http::Method,
     middleware::Next,
     response::{IntoResponse, Response},
@@ -121,6 +121,11 @@ pub fn api_router() -> Router<AppState> {
         .route("/db/sessions/{pid}/terminate", post(db::terminate_session))
         .route("/db/maintenance", post(db::maintenance))
         .route("/db/query", post(db::run_query))
+        .route("/db/backup", get(db::backup))
+        .route(
+            "/db/restore",
+            post(db::restore).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route(
             "/mounts/{id}",

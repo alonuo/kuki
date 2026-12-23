@@ -685,3 +685,15 @@ pub async fn db_run_query(sql: &str, allow_write: bool) -> Result<DbQueryOutcome
     )
     .await
 }
+
+pub fn db_backup_url() -> String {
+    "/api/db/backup".to_string()
+}
+
+pub async fn db_restore(content: &str, format: &str) -> Result<DbRestoreOutcomeDto, String> {
+    send_json(
+        Request::post("/api/db/restore"),
+        &serde_json::json!({ "content": content, "format": format }),
+    )
+    .await
+}

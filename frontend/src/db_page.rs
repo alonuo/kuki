@@ -102,18 +102,20 @@ pub fn DbAdminPage() -> impl IntoView {
             <header class="page-head">
                 <div>
                     <h2>"数据库管理"</h2>
-                    <p class="muted">"管理 PostgreSQL 数据库：查看版本与容量概览、终止异常会话、浏览表结构与表数据、按条件筛选与分页、导出表数据为 JSON、执行 ANALYZE / VACUUM 维护，以及在 SQL 终端执行只读查询或（勾选后）写操作。仅拥有 db:manage 权限的管理员可见，所有操作均写入审计日志。"</p>
+                    <p class="muted">"管理 PostgreSQL 数据库：查看版本与容量概览、终止异常会话、浏览表结构与表数据、按条件筛选与分页、导出表数据为 JSON、执行 ANALYZE / VACUUM 维护、在 SQL 终端执行只读查询或（勾选后）写操作，以及整库备份与从备份恢复数据。仅拥有 db:manage 权限的管理员可见，所有操作均写入审计日志。"</p>
                 </div>
                 <div class="head-actions">
                     <button type="button" class=move || tab_class("overview") on:click=move |_| set_tab.set("overview".to_string())>"概览与会话"</button>
                     <button type="button" class=move || tab_class("tables") on:click=move |_| set_tab.set("tables".to_string())>"数据表"</button>
                     <button type="button" class=move || tab_class("sql") on:click=move |_| set_tab.set("sql".to_string())>"SQL 查询"</button>
+                    <button type="button" class=move || tab_class("backup") on:click=move |_| set_tab.set("backup".to_string())>"备份与恢复"</button>
                 </div>
             </header>
 
             {move || (tab.get() == "overview").then(|| view! { <DbOverviewTab/> })}
             {move || (tab.get() == "tables").then(|| view! { <DbTablesTab/> })}
             {move || (tab.get() == "sql").then(|| view! { <DbSqlTab/> })}
+            {move || (tab.get() == "backup").then(|| view! { <DbBackupTab/> })}
         </div>
     }
 }
@@ -849,6 +851,150 @@ fn DbSqlTab() -> impl IntoView {
                         }}
                     </div>
                 }
+            })}
+        </div>
+    }
+}
+
+// ============================ 页签四：备份与恢复 ============================
+
+#[component]
+fn DbBackupTab() -> impl IntoView {
+    let (err, set_err) = create_signal(String::new());
+    let (msg, set_msg) = create_signal(String::new());
+    let (busy, set_busy) = create_signal(false);
+    let (reading, set_reading) = create_signal(false);
+    let (file_name, set_file_name) = create_signal(String::new());
+    let (file_text, set_file_text) = create_signal::<Option<String>>(None);
+    let (confirmed, set_confirmed) = create_signal(false);
+    let (outcome, set_outcome) = create_signal::<Option<DbRestoreOutcomeDto>>(None);
+
+    let on_pick = move |ev: web_sys::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&ev);
+        let file = input.files().and_then(|list| list.get(0));
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        set_outcome.set(None);
+        match file {
+            Some(f) => {
+                set_file_name.set(f.name());
+                set_file_text.set(None);
+                set_reading.set(true);
+                spawn_local(async move {
+                    match wasm_bindgen_futures::JsFuture::from(f.text()).await {
+                        Ok(value) => match value.as_string() {
+                            Some(text) => {
+                                set_file_text.set(Some(text));
+                                set_reading.set(false);
+                            }
+                            None => {
+                                set_reading.set(false);
+                                set_err.set("读取文件内容失败（不是文本文件？）".to_string());
+                            }
+                        },
+                        Err(_) => {
+                            set_reading.set(false);
+                            set_err.set("读取文件失败".to_string());
+                        }
+                    }
+                });
+            }
+            None => {
+                set_file_name.set(String::new());
+                set_file_text.set(None);
+            }
+        }
+    };
+
+    let do_restore = move || {
+        let Some(text) = file_text.get_untracked() else {
+            set_err.set("请先选择要恢复的备份文件（.json 或 .sql）".to_string());
+            return;
+        };
+        if !confirmed.get_untracked() {
+            set_err.set("请先勾选确认：恢复会覆盖当前数据库中的对应表".to_string());
+            return;
+        }
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        set_outcome.set(None);
+        set_busy.set(true);
+        spawn_local(async move {
+            match api::db_restore(&text, "auto").await {
+                Ok(res) => {
+                    set_msg.set(res.message.clone());
+                    set_outcome.set(Some(res));
+                    set_file_text.set(None);
+                    set_confirmed.set(false);
+                }
+                Err(e) => set_err.set(e),
+            }
+            set_busy.set(false);
+        });
+    };
+
+    let backup_href = api::db_backup_url();
+
+    view! {
+        <div class="stack">
+            {move || if err.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-error">{move || err.get()}</div> }.into_view() }}
+            {move || if msg.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-success">{move || msg.get()}</div> }.into_view() }}
+
+            <div class="panel">
+                <h3>"导出整库备份"</h3>
+                <p class="muted small">"把所有用户表（结构与全部行数据，按外键依赖顺序）导出为一个 JSON 文件；其中包含用户密码哈希、网盘 CK 密文等敏感数据，请妥善保管。可用于迁移到本机已有 PostgreSQL 或新服务器后一键恢复。"</p>
+                <div class="form-actions">
+                    <a class="btn btn-primary" href=backup_href target="_blank" rel="noopener noreferrer">"下载完整备份（JSON）"</a>
+                    <span class="muted small">"命令行备份：docker compose exec app user-panel-backend backup /app/data/backup.json"</span>
+                </div>
+            </div>
+
+            <div class="panel">
+                <h3>"从备份恢复数据"</h3>
+                <p class="muted small">"支持两种文件：① 面板或 CLI 导出的 JSON 备份（覆盖式恢复：事务内清空对应表后按备份重建数据，并自动修正自增序列）；② 纯 SQL 文件（多条语句一次执行，建议用 pg_dump --clean --if-exists --no-owner --no-privileges --inserts 导出；默认 COPY ... FROM stdin 格式不可用）。恢复会覆盖当前数据，单次最多 64 MB，恢复前建议先下载一份当前备份。"</p>
+                <div class="stack">
+                    <input type="file" accept=".json,.sql,application/json,text/plain" on:change=move |ev| on_pick(ev)/>
+                    <p class="muted small">
+                        {move || if reading.get() {
+                            "正在读取文件…".to_string()
+                        } else if file_name.get().is_empty() {
+                            "尚未选择文件".to_string()
+                        } else {
+                            match file_text.get() {
+                                Some(t) => format!("已选择：{}（{} 字节）", file_name.get(), t.len()),
+                                None => format!("已选择：{}（等待读取完成…）", file_name.get()),
+                            }
+                        }}
+                    </p>
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || confirmed.get()
+                            on:change=move |ev| set_confirmed.set(event_target_checked(&ev))
+                        />
+                        <span>"我已确认：恢复会用备份覆盖当前数据库中的对应表（建议先下载一份当前备份）"</span>
+                    </label>
+                    <div class="form-actions">
+                        <button
+                            type="button"
+                            class="btn btn-danger"
+                            prop:disabled=move || busy.get() || reading.get() || file_text.get().is_none()
+                            on:click=move |_| do_restore()
+                        >
+                            {move || if busy.get() { "恢复中…" } else { "上传并恢复" }}
+                        </button>
+                        <span class="muted small">"命令行恢复：docker compose exec app user-panel-backend restore /app/data/backup.json"</span>
+                    </div>
+                </div>
+            </div>
+
+            {move || outcome.get().map(|o| view! {
+                <div class="panel">
+                    <h3>"恢复结果"</h3>
+                    <div class="kv"><span>"格式"</span><div>{o.format}</div></div>
+                    <div class="kv"><span>"表 / 行"</span><div>{format!("{} 张表 · {} 行", o.tables, o.rows)}</div></div>
+                    <div class="kv"><span>"说明"</span><div>{o.message}</div></div>
+                </div>
             })}
         </div>
     }

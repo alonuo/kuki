@@ -710,6 +710,76 @@ expect_eq "$code" "400" "terminating own session rejected"
 ts=$(post_json "$ADMIN_JAR" POST /api/db/sessions/999999/terminate '{}')
 expect_eq "$(echo "$ts" | jq -r .ok)" "false" "terminating missing session reports ok=false"
 
+# 14h. 备份与恢复（面板 API + CLI 命令；恢复会覆盖表数据含 audit_logs，故最后回补各类 db.* 审计动作）
+TMP_BAK="$(mktemp -d)"
+bk=$(api "$ADMIN_JAR" GET /api/db/backup)
+expect_eq "$(echo "$bk" | jq -r .format)" "user-panel-backup" "backup has format marker"
+expect_eq "$(echo "$bk" | jq -r .version)" "1" "backup has version"
+expect_eq "$(echo "$bk" | jq -r '[.tables[] | select(.name=="users")] | length')" "1" "backup contains users table"
+expect_eq "$(echo "$bk" | jq -r '[.tables[] | select(.name=="users")][0].columns | index("username") != null')" "true" "backup contains column names"
+expect_eq "$(echo "$bk" | jq -r '[.tables[] | select(.name=="roles")][0].rows | length >= 1')" "true" "backup contains table rows"
+expect_eq "$(echo "$bk" | jq -r '([.tables[].name] | index("roles")) < ([.tables[].name] | index("user_roles"))')" "true" "backup orders tables by foreign keys"
+code=$(status_code "$ALICE_JAR" GET /api/db/backup)
+expect_eq "$code" "403" "regular user cannot download backup"
+code=$(status_code "$ALICE_JAR" POST /api/db/restore '{"content":"SELECT 1","format":"sql"}')
+expect_eq "$code" "403" "regular user cannot restore backup"
+
+# 修改数据 → 用面板 API 的 JSON 备份恢复 → 数据回滚
+post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"UPDATE users SET email = '\''restore-api@example.com'\'' WHERE username = '\''alice'\''","allow_write":true}' >/dev/null
+before=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?q=restore-api")
+expect_eq "$(echo "$before" | jq -r '.total')" "1" "row modified before api restore"
+printf '%s' "$bk" > "$TMP_BAK/api-backup.json"
+RESTORE_JSON=$(jq -n --rawfile b "$TMP_BAK/api-backup.json" '{content: $b, format: "json"}')
+rs=$(post_json "$ADMIN_JAR" POST /api/db/restore "$RESTORE_JSON")
+expect_eq "$(echo "$rs" | jq -r .ok)" "true" "admin restores json backup via api"
+expect_eq "$(echo "$rs" | jq -r '.tables >= 5')" "true" "restore reports restored tables"
+after=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?q=restore-api")
+expect_eq "$(echo "$after" | jq -r '.total')" "0" "api restore rolled back modified row"
+back=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?q=alice@example.com")
+expect_eq "$(echo "$back" | jq -r '[.rows[] | select(.username=="alice")] | length')" "1" "api restore recovered original row"
+probe=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"INSERT INTO roles (name, description, is_system) VALUES ('\''restore_probe'\'', '\''probe'\'', false)","allow_write":true}')
+expect_eq "$(echo "$probe" | jq -r .affected_rows)" "1" "insert works after restore (sequences usable)"
+post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"DELETE FROM roles WHERE name = '\''restore_probe'\''","allow_write":true}' >/dev/null
+
+# CLI：backup / restore（与面板相同格式，进程内直连同一 DATABASE_URL）
+"$BIN" backup "$TMP_BAK/cli-backup.json" >/dev/null 2>&1
+expect_eq "$(jq -r .format "$TMP_BAK/cli-backup.json")" "user-panel-backup" "cli backup writes valid json"
+post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"UPDATE users SET email = '\''restore-cli@example.com'\'' WHERE username = '\''alice'\''","allow_write":true}' >/dev/null
+"$BIN" restore "$TMP_BAK/cli-backup.json" >/dev/null 2>&1
+aftercli=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?q=restore-cli")
+expect_eq "$(echo "$aftercli" | jq -r '.total')" "0" "cli restore rolled back modified row"
+
+# SQL 文件恢复（多条语句一次执行）
+SQL_FILE="$TMP_BAK/restore.sql"
+cat > "$SQL_FILE" <<'SQL'
+CREATE TABLE public.db_sql_restore_tmp (id serial PRIMARY KEY, note text);
+INSERT INTO public.db_sql_restore_tmp (note) VALUES ('from-sql');
+SQL
+SQL_PAYLOAD=$(jq -n --rawfile s "$SQL_FILE" '{content: $s, format: "sql"}')
+sr=$(post_json "$ADMIN_JAR" POST /api/db/restore "$SQL_PAYLOAD")
+expect_eq "$(echo "$sr" | jq -r .format)" "sql" "sql file restore executes statements"
+code=$(status_code "$ADMIN_JAR" GET /api/db/tables/public/db_sql_restore_tmp/structure)
+expect_eq "$code" "200" "sql restore created table"
+srrows=$(api "$ADMIN_JAR" GET "/api/db/tables/public/db_sql_restore_tmp/rows")
+expect_eq "$(echo "$srrows" | jq -r '.total')" "1" "sql restore inserted rows"
+post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"DROP TABLE public.db_sql_restore_tmp","allow_write":true}' >/dev/null
+
+# 非法恢复内容被拒绝（并记录 db.restore_failed）
+code=$(status_code "$ADMIN_JAR" POST /api/db/restore '{"content":"{not-json","format":"json"}')
+expect_eq "$code" "400" "invalid json backup rejected"
+code=$(status_code "$ADMIN_JAR" POST /api/db/restore '{"content":"   ","format":"auto"}')
+expect_eq "$code" "400" "empty restore content rejected"
+
+# 恢复会覆盖 audit_logs：在恢复测试之后重新触发各类 db.* 审计动作
+api "$ADMIN_JAR" GET /api/db/backup >/dev/null
+api "$ADMIN_JAR" GET /api/db/tables/public/users/export >/dev/null
+post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"SELECT 1"}' >/dev/null
+code=$(status_code "$ADMIN_JAR" POST /api/db/query '{"sql":"DELETE FROM users"}')
+expect_eq "$code" "400" "write rejected without allow_write (re-audit)"
+post_json "$ADMIN_JAR" POST /api/db/maintenance '{"action":"analyze_all"}' >/dev/null
+post_json "$ADMIN_JAR" POST /api/db/sessions/999999/terminate '{}' >/dev/null
+rm -rf "$TMP_BAK"
+
 # 15. 审计日志
 audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
@@ -737,7 +807,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2_items=$(for p in 1 2 3 4 5; do api "$ADMIN2_JAR" GET "/api/audit?page=$p&limit=100" | jq -c '.items[]'; done)
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete db.query db.query_failed db.maintenance db.session_terminate db.export; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete db.query db.query_failed db.maintenance db.session_terminate db.export db.backup db.restore db.restore_failed; do
   echo "$audit2_items" | jq -e --arg a "$action" 'select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

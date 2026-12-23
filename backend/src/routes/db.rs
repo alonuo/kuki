@@ -253,3 +253,91 @@ pub async fn run_query(
     }
 }
 
+
+// ============================ 备份 / 恢复 ============================
+
+pub async fn backup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let actor = require_db_admin(&state, &headers).await?;
+    let backup = db_admin::create_backup(&state.pool).await?;
+    let table_count = backup.tables.len();
+    let row_count: usize = backup.tables.iter().map(|t| t.rows.len()).sum();
+    let database = backup.database.clone();
+    let body = serde_json::to_string(&backup)
+        .map_err(|e| ApiError::internal(format!("备份序列化失败：{e}")))?;
+    let filename = format!(
+        "user-panel-backup-{}.json",
+        chrono::Utc::now().format("%Y%m%d%H%M%S")
+    );
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "db.backup",
+        "db",
+        &database,
+        &format!("导出整库备份：{table_count} 张表、{row_count} 行（JSON）"),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    let disposition = format!("attachment; filename=\"{filename}\"");
+    let mut resp = (StatusCode::OK, body).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&disposition) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+pub struct RestoreReq {
+    content: String,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+pub async fn restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RestoreReq>,
+) -> Result<Json<db_admin::RestoreOutcome>, ApiError> {
+    let actor = require_db_admin(&state, &headers).await?;
+    let format_label = body.format.clone().unwrap_or_else(|| "auto".to_string());
+    let outcome =
+        match db_admin::restore_with_format(&state.pool, &body.content, body.format.as_deref())
+            .await
+        {
+            Ok(o) => o,
+            Err(e) => {
+                audit::log(
+                    &state.pool,
+                    Some(actor.id),
+                    &actor.username,
+                    "db.restore_failed",
+                    "db",
+                    &format_label,
+                    &format!("恢复备份失败：{}", e.user_message()),
+                    &audit::client_ip(&headers),
+                )
+                .await;
+                return Err(e);
+            }
+        };
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "db.restore",
+        "db",
+        &outcome.format,
+        &format!("恢复备份（{}）：{}", outcome.format, outcome.message),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(outcome))
+}

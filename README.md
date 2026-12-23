@@ -58,6 +58,8 @@ user-panel/
 脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/user-panel:latest`**（每次 main 分支 CI 自动构建发布，省去几分钟的 Rust 编译）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 打印初始密码。
 
 - 覆盖镜像地址：`USER_PANEL_IMAGE=...`；不想拉镜像、直接本地构建：`USER_PANEL_SKIP_PULL=1 bash scripts/docker-up.sh`。
+- **已有 PostgreSQL？自动对接**：脚本检测到本机 `127.0.0.1:5432` 可连（或 `.env` 设置了 `HOST_PG_URL`）时会自动改用宿主机数据库（不再启动 `db` 容器）；面板启动时若库不存在会自动创建，无需手动建库。宿主机 PG 需允许来自 Docker 网桥的连接；认证信息不同就在 `.env` 写 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/user_panel`；想强制用内置库设 `USE_HOST_PG=0`。
+- **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行 `docker compose exec app user-panel-backend backup /app/data/backup.json` 与 `restore /app/data/backup.json`（也接受 `.sql`）。
 - **首次发布后请到 GitHub 仓库的 Packages 页面把 `user-panel` 包设为 Public**（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）。
 - 预构建镜像目前只发布 `linux/amd64`；ARM 服务器（树莓派等）请用 `USER_PANEL_SKIP_PULL=1` 本地构建。
 
@@ -80,7 +82,7 @@ cd ../backend && cargo run            # 启动后端（自动建表 + 初始化�
 ```bash
 # 1. 准备 PostgreSQL，并创建数据库 user_panel
 # 2. 配置环境变量
-cp .env.example .env                  # 按需修改 DATABASE_URL 等
+cp .env.example .env                  # 可选：DATABASE_URL 可留空自动对接本机 PostgreSQL，或按需修改
 
 # 3. 安装工具链
 rustup target add wasm32-unknown-unknown
@@ -136,7 +138,9 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DATABASE_URL` | （必填） | PostgreSQL 连接串，如 `postgres://postgres:postgres@localhost:5432/user_panel` |
+| `DATABASE_URL` | 自动对接本机 PostgreSQL | PostgreSQL 连接串（如 `postgres://postgres:postgres@localhost:5432/user_panel`）；**留空**时按 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、`postgres`、库 `user_panel`）自动拼装；目标库不存在会自动创建 |
+| `HOST_PG_URL` | `postgres://postgres:postgres@host.docker.internal:5432/user_panel` | 仅 Compose 宿主机库模式：宿主机 PostgreSQL 连接串（容器内视角）；一键脚本探测到本机 5432 时自动启用 `docker-compose.hostdb.yml` |
+| `USE_HOST_PG` | `auto` | 仅一键脚本：`auto` 自动探测本机 5432；`0` 强制使用内置 postgres 容器；`1` 强制使用宿主机库 |
 | `PORT` | `3000` | 监听端口 |
 | `APP_ENV` | `development` | `production` 时默认关闭令牌回显并开启 Secure Cookie |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / 空 | 首次启动创建管理员（已存在则只确保拥有 `admin` 角色，不覆盖已有密码）；`ADMIN_PASSWORD` 留空时自动生成 16 位随机密码并打印在启动日志（登录后请立即修改） |
@@ -223,6 +227,8 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | POST | `/api/db/sessions/{pid}/terminate` | `db:manage` | 终止指定会话（拒绝终止面板自身连接池中的会话，返回 400） |
 | POST | `/api/db/maintenance` | `db:manage` | 维护：`analyze_all` / `analyze_table` / `vacuum_analyze_table` |
 | POST | `/api/db/query` | `db:manage` | 执行单条 SQL（默认只读，最多 500 行、超时 8 秒；`allow_write=true` 时在事务内执行写操作 / DDL，超时 15 秒） |
+| GET | `/api/db/backup` | `db:manage` | 导出整库 JSON 备份（附件下载，所有用户表按外键依赖排序） |
+| POST | `/api/db/restore` | `db:manage` | 从 JSON 备份或 SQL 文件恢复数据（`{content, format}`，上限 64 MB；审计 `db.restore` / `db.restore_failed`） |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -360,3 +366,18 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **SQL 终端**：默认只读（仅允许 `SELECT` / `WITH` / `VALUES` / `TABLE`，自动包成子查询限制最多 500 行并 `SET LOCAL statement_timeout = '8000'`）；勾选「允许写操作 / DDL」后可执行 `INSERT` / `UPDATE` / `DELETE` / DDL（事务内执行，超时 15 秒，成功即提交，返回影响行数）；**一次只允许一条语句**（状态机扫描，正确跳过字符串、双引号标识符、dollar-quote、行注释与块注释中的分号）；单条 SQL 最长 20000 字符；页面附「用户表前 20 行 / 各表行数估算 / 活跃会话 / 当前时间与版本」快捷示例。
 - **安全约束**：全部接口要求 `db:manage`；schema / 表 / 列等标识符先经系统表（`pg_class` / `information_schema.columns`）校验存在，再用双引号转义拼接，避免注入；维护动作只接受白名单；导出只读且限量；所有操作写入审计日志（`db.query`、`db.query_failed`、`db.export`、`db.maintenance`、`db.session_terminate`），SQL 摘要截断到 300 字符。
 - **注意**：`VACUUM` / `ANALYZE` 不能在事务中运行，后端直接用连接池 autocommit 执行；终止会话会导致该连接未提交事务回滚，请确认后再操作。
+
+### 备份与恢复（面板 + 命令行）
+
+- **面板**：管理员「数据库管理 → 备份与恢复」页签：
+  - 「下载完整备份（JSON）」：`GET /api/db/backup`，导出所有用户表（按外键依赖排序，含列名与全部行）为一个 JSON 文件（`format: "user-panel-backup"`、`version: 1`、`created_at`、`database`、`tables[]`）；文件包含密码哈希、网盘 CK 密文等敏感数据，请妥善保管。
+  - 「上传并恢复」：选择 `.json` 备份或 `.sql` 文件 → 勾选确认 → `POST /api/db/restore`（`{ "content": "...", "format": "auto|json|sql" }`，单次上限 64 MB）。JSON 备份为**覆盖式恢复**：单个事务内按「子表→父表」`DELETE`、再按「父表→子表」用 `jsonb_populate_recordset` 整表回灌（只保留目标库当前存在的列，目标库缺失的表跳过），提交后逐表把自增序列 `setval` 到 `MAX(列)+1`，避免恢复后主键冲突；任一步失败整体回滚。SQL 文件用简单查询协议一次执行多条语句（`pg_dump --clean --if-exists --no-owner --no-privileges --inserts` 导出可用；默认的 `COPY ... FROM stdin` 文本格式不可直接执行，会返回带提示的 400）。
+- **命令行**（与面板相同的备份格式，直连 `DATABASE_URL` 或自动探测的本机 PostgreSQL）：
+  - `docker compose exec app user-panel-backend backup /app/data/backup.json`（本机二进制同理：`user-panel-backend backup backup.json`）
+  - `docker compose exec app user-panel-backend restore /app/data/backup.json`（也接受 `.sql` 文件；恢复前会自动执行数据库迁移，空库也能恢复）
+  - `user-panel-backend help` 查看全部子命令。
+- **自动对接本机已有 PostgreSQL**：
+  - 后端：`DATABASE_URL` 留空时按 libpq 约定读取 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、用户 `postgres`、库 `user_panel`）；若目标库不存在（SQLSTATE `3D000`），会自动连接维护库 `postgres` / `template1` 执行 `CREATE DATABASE "user_panel"` 后重试，**无需手动建库**；启动日志会打印脱敏后的连接目标。
+  - Docker Compose：`scripts/docker-up.sh` / `.ps1` 会探测 `127.0.0.1:5432` 是否可连（或读取 `.env` 的 `HOST_PG_URL` / `USE_HOST_PG`）：检测到已有 PostgreSQL 就自动加载 `docker-compose.hostdb.yml`（面板通过 `host.docker.internal` 连宿主机库、不再启动 `db` 容器、缺库自动创建）；未检测到则使用内置 postgres 容器。宿主机 PostgreSQL 需允许 Docker 网桥连接（`listen_addresses` 与 `pg_hba.conf`）；用户名/密码不同时在 `.env` 设置 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/user_panel`，`USE_HOST_PG=0` 可强制使用内置容器。
+  - 迁移数据到新机器：旧机「下载完整备份」或 `backup` 命令 → 新机启动面板（自动建库 + 迁移）→ 面板「上传并恢复」或 `restore` 命令 → 完成（用户、角色、资源、网盘 CK 密文、STRM 任务、支付订单等全部数据都会恢复）。
+- **审计**：`db.backup`（导出整库）、`db.restore`（恢复成功，含格式与表/行数）、`db.restore_failed`（恢复失败原因）都会写入审计日志；注意恢复 JSON 备份会把 `audit_logs` 表也一起带回备份时刻的状态。

@@ -1,19 +1,19 @@
 mod audit;
+mod auth;
 mod cloud;
 mod cloud_driver;
 mod cloud_transfer;
-mod crypto_m115;
-mod tmdb;
-mod mail;
-mod auth;
 mod config;
+mod crypto_m115;
+mod db_admin;
 mod error;
+mod mail;
 mod models;
+mod pay;
 mod routes;
 mod strm;
 mod strm_rules;
-mod pay;
-mod db_admin;
+mod tmdb;
 
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ use axum::{
     routing::get,
     Router,
 };
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tower_http::{
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
@@ -48,6 +48,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(|s| s.as_str()) {
+        None | Some("serve") => serve().await,
+        Some("backup") => cli_backup(args.get(1)).await,
+        Some("restore") => cli_restore(args.get(1)).await,
+        Some("help") | Some("--help") | Some("-h") => {
+            print_cli_help();
+            Ok(())
+        }
+        Some(other) => {
+            eprintln!("未知命令：{other}");
+            print_cli_help();
+            std::process::exit(2);
+        }
+    }
+}
+
+fn print_cli_help() {
+    println!(
+        "user-panel-backend\n\n\
+         用法：\n  \
+           user-panel-backend [serve]               启动面板服务（默认）\n  \
+           user-panel-backend backup <文件.json>     导出整库 JSON 备份到文件\n  \
+           user-panel-backend restore <文件>         从 JSON 备份或 SQL 文件恢复数据（自动识别格式）\n  \
+           user-panel-backend help                  显示本帮助\n\n\
+         数据库连接：优先使用 DATABASE_URL；未设置时按 PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE\n\
+         自动对接本机 PostgreSQL（默认 127.0.0.1:5432、用户 postgres、库 user_panel；库不存在时自动创建）。"
+    );
+}
+
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
 
     if config.ck_secret == cloud::DEV_FALLBACK_SECRET {
@@ -59,17 +90,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env = %config.app_env,
         port = config.port,
         frontend_dist = %config.frontend_dist,
+        database = %config::mask_database_url(&config.database_url),
         "starting user-panel backend"
     );
 
-    let connect_opts = config
-        .database_url
-        .parse::<sqlx::postgres::PgConnectOptions>()?
-        .application_name("user-panel");
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect_with(connect_opts)
-        .await?;
+    let pool = connect_pool(&config).await?;
 
     sqlx::migrate!("./migrations").run(&pool).await?;
     seed_admin(&pool, &config).await?;
@@ -107,6 +132,137 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("listening on http://{addr}");
     axum::serve(listener, app).await?;
+    Ok(())
+}
+
+// ============================ 数据库连接（自动对接本机 PostgreSQL） ============================
+
+/// 建立连接池。若目标数据库不存在（SQLSTATE 3D000），会自动连接到维护库（postgres / template1）
+/// 执行 `CREATE DATABASE`，随后重试连接——因此本机已有的 PostgreSQL 无需手动建库即可直接对接。
+async fn connect_pool(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
+    let opts = config
+        .database_url
+        .parse::<PgConnectOptions>()?
+        .application_name("user-panel");
+    match PgPoolOptions::new()
+        .max_connections(10)
+        .connect_with(opts.clone())
+        .await
+    {
+        Ok(pool) => Ok(pool),
+        Err(err) if is_missing_database(&err) => {
+            let db_name = opts.get_database().unwrap_or("user_panel").to_string();
+            tracing::warn!("数据库 '{db_name}' 不存在，尝试自动创建…");
+            create_database(&opts, &db_name).await?;
+            let pool = PgPoolOptions::new()
+                .max_connections(10)
+                .connect_with(opts)
+                .await?;
+            tracing::info!("数据库 '{db_name}' 已自动创建并连接");
+            Ok(pool)
+        }
+        Err(err) => Err(Box::new(err)),
+    }
+}
+
+fn is_missing_database(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("3D000"))
+}
+
+fn is_duplicate_database(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("42P04"))
+}
+
+async fn create_database(
+    opts: &PgConnectOptions,
+    db_name: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ident = db_admin::quote_ident(db_name).map_err(|e| e.user_message().to_string())?;
+    let mut last_err: Option<sqlx::Error> = None;
+    for maintenance in ["postgres", "template1"] {
+        let admin_opts = opts
+            .clone()
+            .database(maintenance)
+            .application_name("user-panel");
+        match PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(admin_opts)
+            .await
+        {
+            Ok(admin_pool) => {
+                let res = sqlx::query(&format!("CREATE DATABASE {ident}"))
+                    .execute(&admin_pool)
+                    .await;
+                let _ = admin_pool.close().await;
+                match res {
+                    Ok(_) => return Ok(()),
+                    // 并发启动时另一个实例已创建：视为成功
+                    Err(e) if is_duplicate_database(&e) => return Ok(()),
+                    Err(e) => {
+                        return Err(format!(
+                            "自动创建数据库 '{db_name}' 失败：{e}（请手动创建数据库后重试：CREATE DATABASE \"{db_name}\";）"
+                        )
+                        .into());
+                    }
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let detail = last_err
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "未知错误".to_string());
+    Err(format!(
+        "目标数据库 '{db_name}' 不存在，且无法连接维护库（postgres / template1）自动创建：{detail}"
+    )
+    .into())
+}
+
+// ============================ 命令行：备份 / 恢复 ============================
+
+/// `user-panel-backend backup <文件.json>`：导出整库 JSON 备份（与面板「下载完整备份」格式相同）。
+async fn cli_backup(file: Option<&String>) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(path) = file else {
+        eprintln!("用法：user-panel-backend backup <输出文件.json>");
+        std::process::exit(2);
+    };
+    let config = Config::from_env()?;
+    tracing::info!(
+        database = %config::mask_database_url(&config.database_url),
+        "连接数据库并导出备份"
+    );
+    let pool = connect_pool(&config).await?;
+    let backup = db_admin::create_backup(&pool)
+        .await
+        .map_err(|e| e.user_message().to_string())?;
+    let tables = backup.tables.len();
+    let rows: usize = backup.tables.iter().map(|t| t.rows.len()).sum();
+    let json = serde_json::to_string_pretty(&backup)?;
+    std::fs::write(path, json).map_err(|e| format!("写入备份文件失败（{path}）：{e}"))?;
+    println!("备份完成：{tables} 张表、{rows} 行 → {path}");
+    Ok(())
+}
+
+/// `user-panel-backend restore <文件>`：自动识别 JSON 备份（面板导出）或 SQL 文件并恢复数据。
+async fn cli_restore(file: Option<&String>) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(path) = file else {
+        eprintln!("用法：user-panel-backend restore <备份文件.json | 导出文件.sql>");
+        std::process::exit(2);
+    };
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("读取备份文件失败（{path}）：{e}"))?;
+    let config = Config::from_env()?;
+    tracing::info!(
+        database = %config::mask_database_url(&config.database_url),
+        "连接数据库并执行恢复"
+    );
+    let pool = connect_pool(&config).await?;
+    // 恢复前先把表结构迁移到最新版本（空库恢复时也能自动建表）
+    sqlx::migrate!("./migrations").run(&pool).await?;
+    let outcome = db_admin::restore_with_format(&pool, &content, None)
+        .await
+        .map_err(|e| e.user_message().to_string())?;
+    println!("恢复完成（{}）：{}", outcome.format, outcome.message);
     Ok(())
 }
 

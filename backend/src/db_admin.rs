@@ -8,9 +8,10 @@
 //! - 所有查询/维护/导出/终止会话都会写入审计日志。
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Column, Executor, PgPool};
+use std::collections::{HashMap, VecDeque};
 
 use crate::error::ApiError;
 
@@ -816,6 +817,338 @@ pub async fn run_query(pool: &PgPool, sql: &str, allow_write: bool) -> Result<Qu
     }
 }
 
+// ============================ 备份 / 恢复 ============================
+
+pub const BACKUP_FORMAT: &str = "user-panel-backup";
+pub const BACKUP_VERSION: u32 = 1;
+const MAX_RESTORE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupTable {
+    pub schema: String,
+    pub name: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub format: String,
+    pub version: u32,
+    pub app: String,
+    pub created_at: DateTime<Utc>,
+    pub database: String,
+    pub tables: Vec<BackupTable>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreOutcome {
+    pub ok: bool,
+    pub format: String,
+    pub tables: usize,
+    pub rows: usize,
+    pub message: String,
+}
+
+/// 按外键依赖对表排序：被引用表（父表）在前，引用方（子表）在后；存在环时把剩余表按原顺序追加。
+pub fn order_tables_by_dependency(
+    tables: &[(String, String)],
+    fks: &[((String, String), (String, String))],
+) -> Vec<(String, String)> {
+    let index: HashMap<(String, String), usize> = tables
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, t)| (t, i))
+        .collect();
+    let n = tables.len();
+    let mut indegree = vec![0usize; n];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (child, parent) in fks {
+        if let (Some(&p), Some(&c)) = (index.get(parent), index.get(child)) {
+            if p != c {
+                children[p].push(c);
+                indegree[c] += 1;
+            }
+        }
+    }
+    let mut ready: VecDeque<usize> = (0..n).filter(|&i| indegree[i] == 0).collect();
+    let mut ordered: Vec<usize> = Vec::with_capacity(n);
+    while let Some(i) = ready.pop_front() {
+        ordered.push(i);
+        for &c in &children[i] {
+            indegree[c] -= 1;
+            if indegree[c] == 0 {
+                ready.push_back(c);
+            }
+        }
+    }
+    if ordered.len() < n {
+        let mut seen = vec![false; n];
+        for &i in &ordered {
+            seen[i] = true;
+        }
+        for i in 0..n {
+            if !seen[i] {
+                ordered.push(i);
+            }
+        }
+    }
+    ordered.into_iter().map(|i| tables[i].clone()).collect()
+}
+
+async fn table_dependency_edges(
+    pool: &PgPool,
+) -> Result<Vec<((String, String), (String, String))>, ApiError> {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT n.nspname, c.relname, rn.nspname, rc.relname \
+         FROM pg_constraint con \
+         JOIN pg_class c ON c.oid = con.conrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_class rc ON rc.oid = con.confrelid \
+         JOIN pg_namespace rn ON rn.oid = rc.relnamespace \
+         WHERE con.contype = 'f'",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(map_sql_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|(cs, ct, ps, pt)| ((cs, ct), (ps, pt)))
+        .collect())
+}
+
+/// 导出整库 JSON 备份（所有用户表，按外键依赖排序；含列名与全部行数据）。
+pub async fn create_backup(pool: &PgPool) -> Result<BackupFile, ApiError> {
+    let (database,): (String,) = sqlx::query_as("SELECT current_database()")
+        .fetch_one(pool)
+        .await?;
+    let raw_tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT n.nspname, c.relname \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.relkind IN ('r', 'p') \
+           AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+           AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
+         ORDER BY n.nspname, c.relname",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(map_sql_error)?;
+    let fks = table_dependency_edges(pool).await?;
+    let ordered = order_tables_by_dependency(&raw_tables, &fks);
+    let mut tables = Vec::with_capacity(ordered.len());
+    for (schema, name) in ordered {
+        let columns = table_columns(pool, &schema, &name).await?;
+        let qt = qualified(&schema, &name)?;
+        let sql =
+            format!("SELECT COALESCE(json_agg(t), '[]'::json) FROM (SELECT * FROM {qt}) AS t");
+        let val: Value = sqlx::query_scalar(&sql)
+            .fetch_one(pool)
+            .await
+            .map_err(map_sql_error)?;
+        let rows = val.as_array().cloned().unwrap_or_default();
+        tables.push(BackupTable {
+            schema,
+            name,
+            columns,
+            rows,
+        });
+    }
+    Ok(BackupFile {
+        format: BACKUP_FORMAT.to_string(),
+        version: BACKUP_VERSION,
+        app: "user-panel".to_string(),
+        created_at: Utc::now(),
+        database,
+        tables,
+    })
+}
+
+/// 按格式恢复：`format` 为 auto / json / sql（auto 时内容以 `{` 开头视为 JSON 备份）。
+pub async fn restore_with_format(
+    pool: &PgPool,
+    content: &str,
+    format: Option<&str>,
+) -> Result<RestoreOutcome, ApiError> {
+    if content.trim().is_empty() {
+        return Err(ApiError::bad_request("恢复内容为空"));
+    }
+    if content.len() > MAX_RESTORE_BYTES {
+        return Err(ApiError::bad_request("恢复内容过大（最多 64 MB）"));
+    }
+    let fmt = format.unwrap_or("auto").trim().to_ascii_lowercase();
+    let is_json = match fmt.as_str() {
+        "json" => true,
+        "sql" => false,
+        "auto" | "" => content.trim_start().starts_with('{'),
+        _ => return Err(ApiError::bad_request("format 仅支持 auto / json / sql")),
+    };
+    if is_json {
+        restore_backup_json(pool, content).await
+    } else {
+        restore_sql(pool, content).await
+    }
+}
+
+/// 从面板 / CLI 导出的 JSON 备份恢复：事务内按「子表→父表」清空、按「父表→子表」插入，并修正序列。
+pub async fn restore_backup_json(pool: &PgPool, content: &str) -> Result<RestoreOutcome, ApiError> {
+    let backup: BackupFile = serde_json::from_str(content).map_err(|e| {
+        ApiError::bad_request(format!("备份文件解析失败（需要面板导出的 JSON 备份）：{e}"))
+    })?;
+    if backup.format != BACKUP_FORMAT {
+        return Err(ApiError::bad_request(format!(
+            "不是 user-panel 备份文件（format={}）",
+            backup.format
+        )));
+    }
+    if backup.version != BACKUP_VERSION {
+        return Err(ApiError::bad_request(format!(
+            "不支持的备份版本 {}（当前支持版本 {}）",
+            backup.version, BACKUP_VERSION
+        )));
+    }
+
+    // 只恢复目标库中存在对应表的数据；逐表取当前列用于过滤（兼容备份中多出的旧列）
+    let mut targets: Vec<(BackupTable, Vec<String>)> = Vec::new();
+    for t in backup.tables {
+        if quote_ident(&t.schema).is_err() || quote_ident(&t.name).is_err() {
+            return Err(ApiError::bad_request("备份中包含不合法的表名"));
+        }
+        if table_exists(pool, &t.schema, &t.name).await? {
+            let current_cols = table_columns(pool, &t.schema, &t.name).await?;
+            targets.push((t, current_cols));
+        } else {
+            tracing::warn!("恢复备份：目标库缺少表 {}.{}，已跳过", t.schema, t.name);
+        }
+    }
+    if targets.is_empty() {
+        return Err(ApiError::bad_request(
+            "备份中没有可恢复的表（目标数据库缺少对应表结构）",
+        ));
+    }
+
+    let mut rows_total = 0usize;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '120000'")
+        .execute(&mut *tx)
+        .await?;
+    // 1) 清空已有数据：按备份逆序（子表先删），避免外键约束冲突
+    for (t, _) in targets.iter().rev() {
+        let qt = qualified(&t.schema, &t.name)?;
+        sqlx::query(&format!("DELETE FROM {qt}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sql_error)?;
+    }
+    // 2) 按备份正序（父表先插）写入数据
+    for (t, current_cols) in targets.iter() {
+        if t.rows.is_empty() {
+            continue;
+        }
+        let qt = qualified(&t.schema, &t.name)?;
+        let filtered: Vec<Value> = t
+            .rows
+            .iter()
+            .map(|row| {
+                let mut obj = serde_json::Map::new();
+                if let Some(map) = row.as_object() {
+                    for col in current_cols {
+                        if let Some(v) = map.get(col) {
+                            obj.insert(col.clone(), v.clone());
+                        }
+                    }
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        let payload = Value::Array(filtered);
+        let sql = format!(
+            "INSERT INTO {qt} SELECT * FROM jsonb_populate_recordset(NULL::{qt}, $1::jsonb)"
+        );
+        sqlx::query(&sql)
+            .bind(&payload)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sql_error)?;
+        rows_total += t.rows.len();
+    }
+    tx.commit().await.map_err(map_sql_error)?;
+
+    // 3) 提交后修正每张表的自增序列（仅对拥有 serial / identity 序列的列）
+    for (t, _) in targets.iter() {
+        reset_sequences(pool, &t.schema, &t.name).await;
+    }
+
+    let tables_count = targets.len();
+    Ok(RestoreOutcome {
+        ok: true,
+        format: "json".to_string(),
+        tables: tables_count,
+        rows: rows_total,
+        message: format!(
+            "已从 JSON 备份恢复 {tables_count} 张表、{rows_total} 行数据（原有数据已覆盖，自增序列已修正）"
+        ),
+    })
+}
+
+/// 把指定表的所有自增序列重置到「当前最大值 + 1」，避免恢复后插入主键冲突。
+async fn reset_sequences(pool: &PgPool, schema: &str, table: &str) {
+    let qt = match qualified(schema, table) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let cols = match table_columns(pool, schema, table).await {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    for col in cols {
+        let seq: Option<String> = match sqlx::query_scalar("SELECT pg_get_serial_sequence($1, $2)")
+            .bind(&qt)
+            .bind(&col)
+            .fetch_one(pool)
+            .await
+        {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let Some(seq) = seq else { continue };
+        let col_ident = match quote_ident(&col) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let sql = format!(
+            "SELECT setval($1::regclass, COALESCE((SELECT MAX({col_ident}) FROM {qt}), 0) + 1, false)"
+        );
+        if let Err(e) = sqlx::query(&sql).bind(&seq).execute(pool).await {
+            tracing::warn!("恢复后修正序列失败 {schema}.{table}.{col}：{e}");
+        }
+    }
+}
+
+/// 执行 SQL 文件（支持多条语句；pg_dump 需使用 --inserts / --column-inserts 纯 SQL 格式）。
+pub async fn restore_sql(pool: &PgPool, content: &str) -> Result<RestoreOutcome, ApiError> {
+    let sql = content.trim();
+    if sql.is_empty() {
+        return Err(ApiError::bad_request("SQL 文件为空"));
+    }
+    if let Err(e) = sqlx::raw_sql(sql).execute(pool).await {
+        let detail = match &e {
+            sqlx::Error::Database(db) => db.message().to_string(),
+            _ => e.to_string(),
+        };
+        return Err(ApiError::bad_request(format!(
+            "SQL 恢复失败：{detail}（提示：pg_dump 默认的 COPY ... FROM stdin 文本格式不可直接执行，请改用 --inserts 或 --column-inserts；也可以使用面板导出的 JSON 备份）"
+        )));
+    }
+    Ok(RestoreOutcome {
+        ok: true,
+        format: "sql".to_string(),
+        tables: 0,
+        rows: 0,
+        message: "已执行 SQL 文件（表与行数取决于文件内容；建议先用面板导出 JSON 备份留底）".to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -898,5 +1231,39 @@ mod tests {
             MaintenanceAction::VacuumAnalyzeTable
         );
         assert!(parse_maintenance_action("drop_all").is_err());
+    }
+
+    #[test]
+    fn dependency_ordering_puts_parents_first() {
+        let t = |s: &str, n: &str| (s.to_string(), n.to_string());
+        let tables = vec![
+            t("public", "user_roles"),
+            t("public", "users"),
+            t("public", "roles"),
+            t("public", "audit_logs"),
+        ];
+        let fks = vec![
+            (t("public", "user_roles"), t("public", "users")),
+            (t("public", "user_roles"), t("public", "roles")),
+            (t("public", "audit_logs"), t("public", "users")),
+        ];
+        let ordered = order_tables_by_dependency(&tables, &fks);
+        let pos = |name: &str| {
+            ordered
+                .iter()
+                .position(|(_, n)| n == name)
+                .unwrap_or(usize::MAX)
+        };
+        assert!(pos("users") < pos("user_roles"));
+        assert!(pos("roles") < pos("user_roles"));
+        assert!(pos("users") < pos("audit_logs"));
+        assert_eq!(ordered.len(), 4);
+        // 循环依赖：不丢表
+        let cyc = vec![t("public", "a"), t("public", "b")];
+        let cyc_fks = vec![
+            (t("public", "a"), t("public", "b")),
+            (t("public", "b"), t("public", "a")),
+        ];
+        assert_eq!(order_tables_by_dependency(&cyc, &cyc_fks).len(), 2);
     }
 }

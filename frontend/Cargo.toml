@@ -14,7 +14,7 @@ js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
-web-sys = { version = "0.3", features = ["Window"] }
+web-sys = { version = "0.3", features = ["Window", "Blob", "File", "FileList", "HtmlInputElement"] }
 
 # leptos_macro 0.6.15 的部分代码依赖 syn 2 的 visit-mut 特性但未在自身清单声明；
 # 通过宿主侧 build-dependencies 显式启用，让特性与过程宏依赖图统一。
