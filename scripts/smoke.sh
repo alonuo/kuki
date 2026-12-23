@@ -174,7 +174,7 @@ audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
 test "$total" -ge 10 || { echo "FAIL: audit total too small ($total)"; exit 1; }
 echo "OK: audit log total=$total"
-for action in auth.login auth.login_failed auth.register user.create user.set_roles user.update user.delete role.create role.update role.delete auth.password_reset auth.password_change; do
+for action in auth.login auth.login_failed auth.register user.create user.set_roles user.update role.create role.update role.delete auth.password_reset auth.password_change; do
   echo "$audit" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done
@@ -192,5 +192,12 @@ del=$(api "$ADMIN2_JAR" DELETE "/api/users/$BOB_ID")
 expect_eq "$(echo "$del" | jq -r .ok)" "true" "delete bob"
 code=$(status_code "$ADMIN2_JAR" GET "/api/users/$BOB_ID")
 expect_eq "$code" "404" "deleted bob returns 404"
+
+# 删除/登出之后再次检查审计日志
+audit2=$(api "$ADMIN2_JAR" GET "/api/audit?page=1&limit=100")
+for action in auth.logout user.delete; do
+  echo "$audit2" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
+  echo "OK: audit has $action"
+done
 
 echo "ALL SMOKE TESTS PASSED"
