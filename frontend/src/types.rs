@@ -491,3 +491,53 @@ pub struct PlayLinkDto {
     pub expires_at: String,
     pub players: Vec<PlayerLinkDto>,
 }
+
+// ============================ STRM 播放与播放记录 ============================
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlayRecordDto {
+    pub id: i64,
+    pub user_id: i64,
+    pub username: String,
+    pub media_id: Option<i64>,
+    pub strm_file_id: Option<i64>,
+    pub title: String,
+    pub provider: String,
+    pub client: String,
+    pub status: String,
+    pub detail: String,
+    pub ip: String,
+    pub user_agent: String,
+    pub played_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StrmPlayItemDto {
+    pub strm_file_id: i64,
+    pub job_id: i64,
+    pub job_name: String,
+    pub provider: String,
+    pub title: String,
+    pub remote_name: String,
+    pub local_rel_path: String,
+    pub media_id: Option<i64>,
+    pub media_title: Option<String>,
+    pub playback_url: String,
+    pub matched: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StrmPlayListDto {
+    pub ok: bool,
+    pub play_key: String,
+    pub base_url: String,
+    pub items: Vec<StrmPlayItemDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlayRecordsDto {
+    pub ok: bool,
+    pub scope: String,
+    pub total: i64,
+    pub items: Vec<PlayRecordDto>,
+}

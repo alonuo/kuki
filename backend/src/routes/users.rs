@@ -248,6 +248,7 @@ pub async fn update_user(
         return Err(ApiError::not_found("用户不存在"));
     };
 
+    let old_username = cur_username.clone();
     let username = match body.username {
         Some(value) => value.trim().to_string(),
         None => cur_username,
@@ -285,6 +286,15 @@ pub async fn update_user(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+
+    // 用户名变化时同步播放记录中的冗余用户名（播放记录随之改变；不触碰 .strm 文件）
+    if username != old_username {
+        sqlx::query("UPDATE play_records SET username = $1 WHERE user_id = $2")
+            .bind(&username)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
 
     if id != actor.id && (password_changed || status == "disabled") {
         sqlx::query("DELETE FROM sessions WHERE user_id = $1")
@@ -333,6 +343,8 @@ pub async fn delete_user(
         return Err(ApiError::not_found("用户不存在"));
     };
 
+    // 说明：删除用户仅依赖数据库外键级联删除（play_records / user_media_receipts / sessions 等），
+    // 不会修改或删除磁盘上的任何 .strm 文件；本地媒体库保持原样。
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(id)
         .execute(&state.pool)

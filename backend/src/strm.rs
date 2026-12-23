@@ -64,6 +64,8 @@ pub struct StrmRecord {
     pub title: String,
     pub year: String,
     pub file_size: i64,
+    /// 对应资源库 media_resources.id（可为空：未匹配到分享资源）
+    pub media_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -900,7 +902,7 @@ async fn run_sync(
     let scanned = files.len() as i64;
 
     let old_rows: Vec<StrmRecord> = sqlx::query_as(
-        "SELECT remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size FROM strm_files WHERE job_id = $1",
+        "SELECT remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size, media_id FROM strm_files WHERE job_id = $1",
     )
     .bind(job.id)
     .fetch_all(&state.pool)
@@ -969,6 +971,7 @@ async fn run_sync(
                         title: old.title.clone(),
                         year: old.year.clone(),
                         file_size: f.size,
+                        media_id: old.media_id,
                     });
                     continue;
                 }
@@ -1135,6 +1138,9 @@ async fn run_sync(
             }
         }
 
+        // 自动匹配资源库中对应的分享链接（只记录数据库关联，不触碰磁盘上的 .strm 文件）
+        let matched_media =
+            crate::playback::match_media_id(&state.pool, &provider, &title, &f.name).await;
         new_rows.push(StrmRecord {
             remote_file_id: f.id.clone(),
             remote_pickcode: f.pickcode.clone(),
@@ -1146,6 +1152,7 @@ async fn run_sync(
             title,
             year,
             file_size: f.size,
+            media_id: matched_media,
         });
     }
 
@@ -1181,8 +1188,8 @@ async fn run_sync(
         .await?;
     for r in &new_rows {
         sqlx::query(
-            "INSERT INTO strm_files (job_id, remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            "INSERT INTO strm_files (job_id, remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size, media_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(job.id)
         .bind(&r.remote_file_id)
@@ -1195,6 +1202,7 @@ async fn run_sync(
         .bind(&r.title)
         .bind(&r.year)
         .bind(r.file_size)
+        .bind(r.media_id)
         .execute(&mut *tx)
         .await?;
     }

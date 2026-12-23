@@ -11,6 +11,7 @@ mod mail;
 mod models;
 mod pay;
 mod player;
+mod playback;
 mod routes;
 mod strm;
 mod strm_rules;

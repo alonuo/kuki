@@ -230,6 +230,10 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | POST | `/api/db/query` | `db:manage` | 执行单条 SQL（默认只读，最多 500 行、超时 8 秒；`allow_write=true` 时在事务内执行写操作 / DDL，超时 15 秒） |
 | GET | `/api/db/backup` | `db:manage` | 导出整库 JSON 备份（附件下载，所有用户表按外键依赖排序） |
 | POST | `/api/db/restore` | `db:manage` | 从 JSON 备份或 SQL 文件恢复数据（`{content, format}`，上限 64 MB；审计 `db.restore` / `db.restore_failed`） |
+| GET | `/api/play/strm` | `media:read` | 当前用户的 STRM 播放地址列表（含个人播放密钥与资源匹配状态） |
+| POST | `/api/play/key/rotate` | 已登录 | 重置个人 STRM 播放密钥（旧地址立即失效；不改动 `.strm` 文件） |
+| GET | `/api/play/records?limit=` | 已登录 | 播放记录（普通用户仅本人；`player:manage` 管理员可见全部） |
+| GET | `/api/play/u/{play_key}/strm/{strm_file_id}` | 公开（凭播放密钥） | STRM 免登录播放：自动匹配资源、用用户网盘 CK 复用/自动转存后 302 跳转直链并写入播放记录 |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -406,3 +410,13 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **签名播放链接（核心）**：用户端「播放器」页选择已转存到本人网盘且未清理的资源 → 生成签名链接 `GET {APP_BASE_URL}/api/play/{token}`；`token = base64url("v1.{media_id}.{user_id}.{exp}").hex(HMAC-SHA256(key, payload))`，key 由 `CK_ENCRYPTION_KEY` 经 SHA-256（带域分隔前缀）派生，**无需存储令牌**。外部播放器（Infuse / SenPlayer / Hills / Emby / 浏览器）GET 该链接时：验签 + 校验有效期（默认 6 小时，可调 5 分钟 - 7 天）→ 查询该用户对该资源的转存记录（必须存在未清理的网盘副本）→ 使用该用户自己的 CK 实时换取最新网盘直链 → **302 跳转到直链**（`Cache-Control: no-store`）。因此：链接不暴露网盘直链、不泄漏 CK、过期即失效、清理网盘副本后旧链接立即 404；网盘直链过期后重新访问同一签名链接即可拿到新直链。
 - **安全与审计**：生成链接要求登录且拥有 `media:read` 并已完成转存（未转存返回 400）；`GET /api/play/{token}` 公开但只认 HMAC 签名与有效期，伪造/篡改 401；`/api/players*` 管理接口要求 `player:manage`（普通用户 403），普通用户看不到 `has_api_key` 与其它播放器的服务器地址；审计动作：`player.update`、`player.emby_test`、`player.emby_libraries`、`player.emby_refresh`、`play.link`。
 - **启用条件与注意**：外部播放器必须能访问 `APP_BASE_URL`（生产请改为公网 HTTPS 域名）；Emby 真实对接需面板网络能访问 Emby 地址（如 `http://emby:8096` 或局域网地址）；`EMBY_MOCK=true` 仅用于开发/测试。
+
+### STRM 用户 302 播放与播放记录（迁移 `0013_strm_playback.sql`）
+
+- **数据模型**：`users.play_key`（每用户唯一播放密钥，用于拼接免登录播放地址；可一键重置）、`strm_files.media_id`（STRM 记录 ↔ 资源库 `media_resources` 关联，外键 `ON DELETE SET NULL`，同步时按网盘类型 + 标题/文件名自动匹配，播放时若仍为空会再次匹配并回写数据库）、`play_records`（播放记录：用户、冗余用户名、资源 / STRM 外键、标题、网盘、播放器类型、成功/失败、说明、IP、UA、时间）。
+- **用户播放地址**：用户端「播放器」页的「我的 STRM 播放地址」列出所有 STRM 及其专属免登录地址 `GET {APP_BASE_URL}/api/play/u/{play_key}/strm/{strm_file_id}`，可复制到 Emby / Infuse / SenPlayer / Hills / 浏览器等任意播放器播放；「重置播放密钥」后旧地址立即失效。
+- **播放流程（全自动）**：播放器访问上述地址 → 校验播放密钥（用户存在且未禁用）→ 读取 `strm_files` 记录（**只读数据库**）→ 解析该 STRM 对应的资源分享链接（已关联的 `media_id`，或按标题/文件名在资源库中自动匹配并回写关联）→ 取该用户自己的网盘 CK：已有未清理副本则复用，否则**自动把分享链接转存到该用户自己的网盘**并写入 `user_media_receipts` → 用用户自己的 CK 换取网盘最新直链 → **302 跳转**（`Cache-Control: no-store`）。整个过程只用用户本人 CK，不会触碰管理员网盘或其它用户数据。
+- **播放记录**：每次播放成功或失败都会写入 `play_records`（含播放器类型：按 UA 识别 Infuse / SenPlayer / Hills / Emby / VLC / 其他，说明列会区分「复用已有网盘副本」与「已用用户网盘自动转存分享链接」）；普通用户在「播放器」页只看自己的记录（`scope=own`），拥有 `player:manage` 的管理员在「播放器对接」页可看全站记录（`scope=all`）。
+- **用户信息变更联动**：管理员修改用户名 → 事务内同步更新该用户所有播放记录中的用户名；删除用户 → 播放记录随数据库外键 `ON DELETE CASCADE` 一并删除，会话同时失效，其播放地址立即不可用（403）。**上述任何操作都不会修改或删除磁盘上的 `.strm` 文件**（播放、重置密钥、改名、删用户均不读写 `STRM_ROOT_DIR` 下的文件；仅删除 STRM 同步任务 / 挂载时才按原有设计清理该任务生成的本地 `.strm`）。
+- **审计动作**：`play.key_rotate`（重置播放密钥）；其余同「播放器对接」小节。
+- **相关接口**：`GET /api/play/strm`（当前用户的 STRM 播放地址列表，`media:read`）、`POST /api/play/key/rotate`（重置个人播放密钥）、`GET /api/play/records?limit=`（播放记录，管理员 `scope=all`）、`GET /api/play/u/{play_key}/strm/{strm_file_id}`（公开免登录 302 播放）。

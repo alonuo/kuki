@@ -762,3 +762,21 @@ pub async fn create_play_link(
     }
     send_json(Request::post("/api/play/links"), &body).await
 }
+
+// ---------------- STRM 播放地址与播放记录 ----------------
+
+pub async fn get_strm_play() -> Result<StrmPlayListDto, String> {
+    get_json("/api/play/strm").await
+}
+
+pub async fn rotate_play_key() -> Result<serde_json::Value, String> {
+    send_json(
+        Request::post("/api/play/key/rotate"),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn get_play_records(limit: i64) -> Result<PlayRecordsDto, String> {
+    get_json(&format!("/api/play/records?limit={limit}")).await
+}

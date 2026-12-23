@@ -113,6 +113,13 @@ pub fn PlayersPage() -> impl IntoView {
                 <p class="muted small">"默认有效期 6 小时（可调 5 分钟 - 7 天）；链接泄露只影响该用户自己的这一个资源副本，过期即失效；清理网盘副本后链接也会立即失效。"</p>
             </div>
 
+            <StrmPlaySection/>
+
+            <div class="panel">
+                <h3>"我的播放记录（最近 50 条）"</h3>
+                <PlayRecordsTable/>
+            </div>
+
             {move || link.get().map(|l| {
                 let url = l.url.clone();
                 let expires = l.expires_at.clone();
@@ -370,6 +377,12 @@ pub fn PlayerAdminPage() -> impl IntoView {
             </div>
 
             <div class="panel">
+                <h3>"全站播放记录（最近 50 条）"</h3>
+                <p class="muted small">"记录所有用户通过播放器签名链接或 STRM 播放地址播放的成功/失败记录（含播放器类型、来源 IP）；用户改名时记录同步更新，删除用户时记录随之删除，但不会改动磁盘上的任何 .strm 文件。"</p>
+                <PlayRecordsTable show_user=true/>
+            </div>
+
+            <div class="panel">
                 <h3>"Emby 服务器对接"</h3>
                 <p class="muted small">"先在上方编辑 emby 并保存服务器地址与 API Key（Emby 后台 → 控制台 → API 密钥 创建），再执行下列操作。演示模式（EMBY_MOCK=true，仅开发/测试）下返回内置演示响应，不访问真实 Emby 服务器。"</p>
                 <div class="form-actions">
@@ -379,6 +392,170 @@ pub fn PlayerAdminPage() -> impl IntoView {
                     <button type="button" class="btn btn-secondary" prop:disabled=move || busy.get() on:click=move |_| emby_call("sessions")>"正在播放会话"</button>
                 </div>
                 {move || if emby_result.get().is_empty() { ().into_view() } else { view! { <pre class="audit-sql">{move || emby_result.get()}</pre> }.into_view() }}
+            </div>
+        </div>
+    }
+}
+
+// ============================ STRM 播放地址（用户网盘 302） ============================
+
+#[component]
+fn StrmPlaySection() -> impl IntoView {
+    let (data, set_data) = create_signal::<Option<StrmPlayListDto>>(None);
+    let (err, set_err) = create_signal(String::new());
+    let (msg, set_msg) = create_signal(String::new());
+    let (busy, set_busy) = create_signal(false);
+
+    let reload = move || {
+        set_err.set(String::new());
+        spawn_local(async move {
+            match api::get_strm_play().await {
+                Ok(d) => set_data.set(Some(d)),
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+    reload();
+
+    let rotate = move || {
+        set_busy.set(true);
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api::rotate_play_key().await {
+                Ok(_) => {
+                    set_msg.set("已重置个人 STRM 播放密钥，旧播放地址立即失效".to_string());
+                    reload();
+                }
+                Err(e) => set_err.set(e),
+            }
+            set_busy.set(false);
+        });
+    };
+
+    view! {
+        <div class="panel">
+            <h3>"我的 STRM 播放地址（通过自己的网盘 302 播放）"</h3>
+            <p class="muted small">"把下面的播放地址交给播放器（Emby / Infuse / SenPlayer / Hills / 浏览器等）：播放器请求时，面板会按该 STRM 找到对应的资源分享链接，用你自己的网盘 CK 复用已有副本或自动转存，再换取你网盘的最新直链并 302 跳转；播放成功/失败都会写入播放记录。修改或删除你的账号信息会同步更新/删除播放记录，但不会改动磁盘上的任何 .strm 文件。"</p>
+            {move || if err.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-error">{move || err.get()}</div> }.into_view() }}
+            {move || if msg.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-success">{move || msg.get()}</div> }.into_view() }}
+            {move || data.get().map(|d| {
+                let base = d.base_url.clone();
+                let key_text = format!("播放密钥：{}", d.play_key);
+                let empty = d.items.is_empty();
+                let rows = d.items.into_iter().map(|it| {
+                    let title = if it.title.is_empty() { it.remote_name.clone() } else { it.title.clone() };
+                    let media = match it.media_title.clone() {
+                        Some(t) => format!("已匹配：{t}"),
+                        None => "未匹配（请先在资源管理发布同名资源）".to_string(),
+                    };
+                    let matched_cls = if it.matched { "badge badge-ok" } else { "badge badge-off" };
+                    let url = it.playback_url.clone();
+                    let href = it.playback_url.clone();
+                    view! {
+                        <tr>
+                            <td>{title}</td>
+                            <td>{it.job_name}</td>
+                            <td>{it.provider}</td>
+                            <td><span class=matched_cls>{media}</span></td>
+                            <td class="mono audit-sql">{url}</td>
+                            <td>
+                                <a class="btn btn-secondary small" href=href target="_blank" rel="noopener noreferrer">"打开"</a>
+                            </td>
+                        </tr>
+                    }
+                }).collect_view();
+                view! {
+                    <div class="kv"><span>"播放地址前缀"</span><div class="mono audit-sql">{base}</div></div>
+                    <div class="kv"><span>"播放密钥"</span><div class="mono">{key_text}</div></div>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary small" prop:disabled=move || busy.get() on:click=move |_| rotate()>"重置播放密钥"</button>
+                        <span class="muted small">"重置后旧 STRM 播放地址立即失效（不改动任何 .strm 文件）"</span>
+                    </div>
+                    {empty.then(|| view! { <p class="muted">"当前还没有生成任何 STRM（管理员在「STRM 同步」创建任务并运行后会出现）"</p> })}
+                    <div class="table-wrap">
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th>"STRM 标题"</th>
+                                    <th>"同步任务"</th>
+                                    <th>"网盘"</th>
+                                    <th>"对应资源"</th>
+                                    <th>"播放地址"</th>
+                                    <th>"操作"</th>
+                                </tr>
+                            </thead>
+                            <tbody>{rows}</tbody>
+                        </table>
+                    </div>
+                }
+            })}
+        </div>
+    }
+}
+
+// ============================ 播放记录 ============================
+
+#[component]
+fn PlayRecordsTable(#[prop(optional)] show_user: bool) -> impl IntoView {
+    let (records, set_records) = create_signal::<Option<PlayRecordsDto>>(None);
+    let (err, set_err) = create_signal(String::new());
+
+    let reload = move || {
+        set_err.set(String::new());
+        spawn_local(async move {
+            match api::get_play_records(50).await {
+                Ok(r) => set_records.set(Some(r)),
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+    reload();
+
+    view! {
+        <div class="stack">
+            {move || if err.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-error">{move || err.get()}</div> }.into_view() }}
+            <div class="head-actions">
+                <button type="button" class="btn btn-secondary small" on:click=move |_| reload()>"刷新记录"</button>
+                <span class="muted small">{move || match records.get() {
+                    Some(r) => format!("共 {} 条（{}）", r.total, if r.scope == "all" { "全部用户" } else { "仅本人" }),
+                    None => "加载中…".to_string(),
+                }}</span>
+            </div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>"时间"</th>
+                            {show_user.then(|| view! { <th>"用户"</th> })}
+                            <th>"资源"</th>
+                            <th>"网盘"</th>
+                            <th>"播放器"</th>
+                            <th>"结果"</th>
+                            <th>"说明"</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {move || records.get().map(|r| r.items.into_iter().map(|p| {
+                            let time: String = p.played_at.replace('T', " ").chars().take(19).collect();
+                            let ok = p.status == "played";
+                            let badge_cls = if ok { "badge badge-ok" } else { "badge badge-off" };
+                            let status_text = if ok { "成功" } else { "失败" };
+                            let user = p.username.clone();
+                            view! {
+                                <tr>
+                                    <td class="mono">{time}</td>
+                                    {show_user.then(|| view! { <td>{user}</td> })}
+                                    <td>{p.title}</td>
+                                    <td>{p.provider}</td>
+                                    <td>{p.client}</td>
+                                    <td><span class=badge_cls>{status_text}</span></td>
+                                    <td class="muted small">{p.detail}</td>
+                                </tr>
+                            }
+                        }).collect_view())}
+                    </tbody>
+                </table>
             </div>
         </div>
     }
