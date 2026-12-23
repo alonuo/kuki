@@ -682,11 +682,11 @@ fn RolesPage() -> impl IntoView {
     let (create_open, set_create_open) = create_signal(false);
     let (c_name, set_c_name) = create_signal(String::new());
     let (c_desc, set_c_desc) = create_signal(String::new());
-    let (c_perms, set_c_perms) = create_signal(Vec::<String>::new());
+    let c_perms = create_rw_signal(Vec::<String>::new());
 
     let (edit_id, set_edit_id) = create_signal::<Option<i64>>(None);
     let (e_desc, set_e_desc) = create_signal(String::new());
-    let (e_perms, set_e_perms) = create_signal(Vec::<String>::new());
+    let e_perms = create_rw_signal(Vec::<String>::new());
     let (e_locked, set_e_locked) = create_signal(false);
 
     let reload = move || {
@@ -707,7 +707,7 @@ fn RolesPage() -> impl IntoView {
     reload();
     load_perms();
 
-    let toggle_code = move |set: WriteSignal<Vec<String>>, code: String| {
+    let toggle_code = move |set: RwSignal<Vec<String>>, code: String| {
         let mut cur = set.get_untracked();
         if let Some(pos) = cur.iter().position(|c| *c == code) {
             cur.remove(pos);
@@ -735,7 +735,7 @@ fn RolesPage() -> impl IntoView {
                     set_create_open.set(false);
                     set_c_name.set(String::new());
                     set_c_desc.set(String::new());
-                    set_c_perms.set(Vec::new());
+                    c_perms.set(Vec::new());
                     set_msg.set(format!("角色 {name} 已创建"));
                     reload();
                 }
@@ -750,7 +750,7 @@ fn RolesPage() -> impl IntoView {
     let open_edit = move |r: RoleDto| {
         set_edit_id.set(Some(r.id));
         set_e_desc.set(r.description.clone());
-        set_e_perms.set(r.permissions.clone());
+        e_perms.set(r.permissions.clone());
         set_e_locked.set(r.name == "admin");
         set_err.set(String::new());
         set_msg.set(String::new());
@@ -849,7 +849,7 @@ fn RolesPage() -> impl IntoView {
                                 let desc = p.description.clone();
                                 view! {
                                     <label class="check">
-                                        <input type="checkbox" prop:checked=move || c_perms.get().contains(&code2) on:change=move |_| toggle_code(set_c_perms, code.clone())/>
+                                        <input type="checkbox" prop:checked=move || c_perms.get().contains(&code2) on:change=move |_| toggle_code(c_perms, code.clone())/>
                                         <span>{label} <em class="muted small">{desc}</em></span>
                                     </label>
                                 }
@@ -910,7 +910,7 @@ fn RolesPage() -> impl IntoView {
                                                 let desc = p.description.clone();
                                                 view! {
                                                     <label class="check">
-                                                        <input type="checkbox" prop:checked=move || e_perms.get().contains(&code2) prop:disabled=move || e_locked.get() on:change=move |_| toggle_code(set_e_perms, code.clone())/>
+                                                        <input type="checkbox" prop:checked=move || e_perms.get().contains(&code2) prop:disabled=move || e_locked.get() on:change=move |_| toggle_code(e_perms, code.clone())/>
                                                         <span>{label} <em class="muted small">{desc}</em></span>
                                                     </label>
                                                 }
@@ -970,14 +970,14 @@ fn AuditPage() -> impl IntoView {
         }
     };
 
-    let go_prev = move |_| {
+    let go_prev = move |_: web_sys::MouseEvent| {
         let p = page.get_untracked();
         if p > 1 {
             set_page.set(p - 1);
             load();
         }
     };
-    let go_next = move |_| {
+    let go_next = move |_: web_sys::MouseEvent| {
         let p = page.get_untracked();
         if p < total_pages() {
             set_page.set(p + 1);
