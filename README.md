@@ -19,6 +19,7 @@
 | RBAC | 权限码：`user:read`、`user:write`、`role:manage`、`audit:read`、`media:read`、`media:manage`、`cloud:mount`、`strm:manage`、`pay:manage`、`db:manage`；内置 `admin`（全部权限且锁定）、`user`（默认仅 `media:read`）；可新建 / 编辑 / 删除自定义角色 |
 | 审计日志 | 登录成功/失败、注册、登出、密码修改/重置、用户与角色写操作、资源 / 网盘 / 挂载 / STRM / 支付 / 数据库管理等操作，分页查看 |
 | 数据库管理 | 仅 `db:manage` 管理员可见「数据库管理」页：PostgreSQL 概览（版本 / 容量 / 连接 / 表数量）、会话列表与终止、表结构与索引、表数据分页 / 排序 / 模糊搜索、导出 JSON、ANALYZE / VACUUM 维护、SQL 终端（默认只读，勾选后可写，单条语句 + 超时保护），全部操作写入审计日志 |
+| 播放器对接 | 管理员「播放器对接」页配置 Emby 服务器（地址 + 加密存储的 API Key；测试连接 / 媒体库 / 触发扫描 / 正在播放会话）与 Infuse / SenPlayer / Hills / 通用播放器的 URL Scheme 跳转模板；用户「播放器」页为已转存到本人网盘的资源生成**签名播放链接**（HMAC-SHA256 + 有效期），外部播放器免登录访问即实时换取最新网盘直链并 302 跳转；权限码 `player:manage`，相关操作写入审计日志 |
 | 安全 | 所有写请求要求自定义头 `x-requested-with: user-panel`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
 
 ## 目录结构
@@ -396,3 +397,12 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
   - 开关：`USE_HOST_PG=0` 强制内置 postgres 容器；`USE_HOST_PG=1` 强制对接宿主机/外部库；`auto`（默认）探测 `127.0.0.1:5432`；`IGNORE_SAVED_DB=1` 忽略面板保存的自定义连接。
 - **面板「数据库管理 → 连接设置」**：显示当前连接来源（`saved` 面板保存 > `env` `DATABASE_URL` > `pg_env` `PG*` > `default` 默认本机）、目标主机/库/用户、配置文件路径、是否允许自动建库；提供主机 / 端口 / 数据库 / 用户名 / 密码表单与「测试连接」「保存自定义连接（重启后生效）」「清除自定义连接」。保存只写 `{DATA_DIR}/db_connection.json`（Unix 权限 0600；密码只落盘、不回显，接口仅返回 `has_password`），**不会热切换正在使用的连接**，重启面板后生效；重启后若配置不可用，删除该文件或设置 `IGNORE_SAVED_DB=1` 即可恢复。命令行 `user-panel-backend backup/restore` 也遵循相同的连接来源顺序。
 - **相关接口**：`GET /api/db/connection`、`POST /api/db/connection/test`、`POST /api/db/connection/save`、`POST /api/db/connection/clear`（均需 `db:manage`；测试与保存/清除都会写审计日志）。
+
+## 播放器对接（Emby / Infuse / SenPlayer / Hills / 通用）
+
+- **数据模型**（迁移 `0012_players.sql`）：`player_configs` 表按 provider 预置 5 条配置（`emby`、`infuse`、`senplayer`、`hills`、`generic`），字段：名称 / 说明 / 启用 / `base_url` / `api_key_enc`（AES-256-GCM 加密，使用与网盘 CK 相同的密钥体系）/ `deep_link_template` / 排序 / 更新时间；新增权限 `player:manage`（默认仅 `admin`）。
+- **Emby 服务器对接（管理员「播放器对接」页）**：保存 Emby 服务器地址与 API Key（Emby 后台 → 控制台 → API 密钥 创建；接口不回显 Key，留空保持原值、勾选「清除」才删除），然后可执行「测试连接」（`GET /System/Info`）、「查看媒体库」（`GET /Library/VirtualFolders`）、「触发媒体库扫描」（`POST /Library/Refresh`）、「正在播放会话」（`GET /Sessions`）。面板本地 STRM 媒体库（`STRM_ROOT_DIR`）加入 Emby 后即可在 Emby 客户端观看；配合 `EMBY_MOCK=true`（仅开发/测试，生产禁止）返回演示响应，CI 冒烟据此覆盖全部 Emby 接口。
+- **Infuse / SenPlayer / Hills / 通用播放器**：采用可配置的 URL Scheme 跳转模板，支持占位符 `{url}`（原始签名播放链接）、`{encoded_url}`（URL 编码后的链接）、`{token_url}`（同 `{url}`）、`{title}`（URL 编码标题）。默认模板：Infuse 为公开的 `infuse://x-callback-url/play?url={encoded_url}`；通用播放器为 `{url}`；SenPlayer 与 Hills 因各家 App 的 URL Scheme 可能随版本变化，默认留空，由管理员按其支持的方式填写（例如 `senplayer://…{encoded_url}` / `hills://…{encoded_url}`），模板为空时用户端仍可复制签名播放链接到播放器里手动打开。
+- **签名播放链接（核心）**：用户端「播放器」页选择已转存到本人网盘且未清理的资源 → 生成签名链接 `GET {APP_BASE_URL}/api/play/{token}`；`token = base64url("v1.{media_id}.{user_id}.{exp}").hex(HMAC-SHA256(key, payload))`，key 由 `CK_ENCRYPTION_KEY` 经 SHA-256（带域分隔前缀）派生，**无需存储令牌**。外部播放器（Infuse / SenPlayer / Hills / Emby / 浏览器）GET 该链接时：验签 + 校验有效期（默认 6 小时，可调 5 分钟 - 7 天）→ 查询该用户对该资源的转存记录（必须存在未清理的网盘副本）→ 使用该用户自己的 CK 实时换取最新网盘直链 → **302 跳转到直链**（`Cache-Control: no-store`）。因此：链接不暴露网盘直链、不泄漏 CK、过期即失效、清理网盘副本后旧链接立即 404；网盘直链过期后重新访问同一签名链接即可拿到新直链。
+- **安全与审计**：生成链接要求登录且拥有 `media:read` 并已完成转存（未转存返回 400）；`GET /api/play/{token}` 公开但只认 HMAC 签名与有效期，伪造/篡改 401；`/api/players*` 管理接口要求 `player:manage`（普通用户 403），普通用户看不到 `has_api_key` 与其它播放器的服务器地址；审计动作：`player.update`、`player.emby_test`、`player.emby_libraries`、`player.emby_refresh`、`play.link`。
+- **启用条件与注意**：外部播放器必须能访问 `APP_BASE_URL`（生产请改为公网 HTTPS 域名）；Emby 真实对接需面板网络能访问 Emby 地址（如 `http://emby:8096` 或局域网地址）；`EMBY_MOCK=true` 仅用于开发/测试。

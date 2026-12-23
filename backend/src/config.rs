@@ -26,6 +26,8 @@ pub struct Config {
     pub tmdb_api_key: Option<String>,
     /// 开发/测试用：网盘挂载浏览使用内置演示目录树（生产环境禁止启用）
     pub cloud_driver_mock: bool,
+    /// 开发/测试用：Emby 对接返回内置演示响应（不访问真实 Emby 服务器；生产环境禁止启用）
+    pub emby_mock: bool,
     /// 登录限流：窗口内允许的失败登录次数上限与窗口秒数
     pub login_rate_limit_max: i64,
     pub login_rate_limit_window_secs: i64,
@@ -348,6 +350,11 @@ impl Config {
             );
         }
 
+        let emby_mock = env_bool("EMBY_MOCK").unwrap_or(false);
+        if emby_mock && is_prod {
+            return Err("生产环境禁止启用 EMBY_MOCK（仅用于开发/测试的 Emby 演示响应）".to_string());
+        }
+
         let ck_secret = match env::var("CK_ENCRYPTION_KEY") {
             Ok(value) if !value.trim().is_empty() => value,
             _ => {
@@ -500,6 +507,7 @@ impl Config {
             ck_secret,
             tmdb_api_key,
             cloud_driver_mock,
+            emby_mock,
             login_rate_limit_max,
             login_rate_limit_window_secs,
             smtp,

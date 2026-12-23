@@ -5,6 +5,7 @@ use crate::{
     mount_page::MountPage,
     strm_page::StrmPage,
     pay_page::{PayAdminPage, PayPage},
+    player_page::{PlayerAdminPage, PlayersPage},
     db_page::DbAdminPage,
     pages::{CloudPage, MediaAdminPage, MediaPage},
     types::*,
@@ -292,6 +293,8 @@ enum Page {
     Pay,
     PayAdmin,
     DbAdmin,
+    Players,
+    PlayerAdmin,
     Profile,
 }
 
@@ -305,6 +308,7 @@ fn Shell(me: Me) -> impl IntoView {
     let can_strm = perms.iter().any(|p| p == "strm:manage");
     let can_pay_admin = perms.iter().any(|p| p == "pay:manage");
     let can_db_admin = perms.iter().any(|p| p == "db:manage");
+    let can_player_admin = perms.iter().any(|p| p == "player:manage");
     let can_users = perms.iter().any(|p| p == "user:read");
     let can_roles = perms.iter().any(|p| p == "role:manage");
     let can_audit = perms.iter().any(|p| p == "audit:read");
@@ -404,6 +408,16 @@ fn Shell(me: Me) -> impl IntoView {
                         <button type="button" class=move || nav_class(Page::DbAdmin) on:click=move |_| set_page.set(Page::DbAdmin)>
                             <span class="nav-ico">"🗄"</span>"数据库管理"
                         </button>
+                    {can_media.then(|| view! {
+                        <button type="button" class=move || nav_class(Page::Players) on:click=move |_| set_page.set(Page::Players)>
+                            <span class="nav-ico">"🎬"</span>"播放器"
+                        </button>
+                    })}
+                    {can_player_admin.then(|| view! {
+                        <button type="button" class=move || nav_class(Page::PlayerAdmin) on:click=move |_| set_page.set(Page::PlayerAdmin)>
+                            <span class="nav-ico">"🎛"</span>"播放器对接"
+                        </button>
+                    })}
                     })}                    <button type="button" class=move || nav_class(Page::Profile) on:click=move |_| set_page.set(Page::Profile)>
                         <span class="nav-ico">"👤"</span>"个人中心"
                     </button>
@@ -426,6 +440,8 @@ fn Shell(me: Me) -> impl IntoView {
                     Page::Pay => view! { <PayPage/> }.into_view(),
                     Page::PayAdmin if can_pay_admin => view! { <PayAdminPage/> }.into_view(),
                     Page::DbAdmin if can_db_admin => view! { <DbAdminPage/> }.into_view(),
+                    Page::Players if can_media => view! { <PlayersPage/> }.into_view(),
+                    Page::PlayerAdmin if can_player_admin => view! { <PlayerAdminPage/> }.into_view(),
                     Page::Cloud => view! { <CloudPage/> }.into_view(),
                     Page::Users if can_users => view! { <UsersPage/> }.into_view(),
                     Page::Roles if can_roles => view! { <RolesPage/> }.into_view(),

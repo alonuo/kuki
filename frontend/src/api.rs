@@ -717,3 +717,48 @@ pub async fn db_connection_clear() -> Result<DbSimpleResult, String> {
     )
     .await
 }
+
+// ---------------- 播放器对接 ----------------
+
+pub async fn list_players() -> Result<Vec<PlayerDto>, String> {
+    get_json("/api/players").await
+}
+
+pub async fn update_player(provider: &str, body: &serde_json::Value) -> Result<PlayerDto, String> {
+    send_json(
+        Request::put(&format!("/api/players/{}", db_enc(provider))),
+        body,
+    )
+    .await
+}
+
+pub async fn emby_test(body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    send_json(Request::post("/api/players/emby/test"), body).await
+}
+
+pub async fn emby_libraries() -> Result<serde_json::Value, String> {
+    get_json("/api/players/emby/libraries").await
+}
+
+pub async fn emby_refresh() -> Result<serde_json::Value, String> {
+    send_json(
+        Request::post("/api/players/emby/refresh"),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn emby_sessions() -> Result<serde_json::Value, String> {
+    get_json("/api/players/emby/sessions").await
+}
+
+pub async fn create_play_link(
+    media_id: i64,
+    ttl_secs: Option<i64>,
+) -> Result<PlayLinkDto, String> {
+    let mut body = serde_json::json!({ "media_id": media_id });
+    if let Some(t) = ttl_secs {
+        body["ttl_secs"] = serde_json::json!(t);
+    }
+    send_json(Request::post("/api/play/links"), &body).await
+}

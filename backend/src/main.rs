@@ -10,6 +10,7 @@ mod error;
 mod mail;
 mod models;
 mod pay;
+mod player;
 mod routes;
 mod strm;
 mod strm_rules;

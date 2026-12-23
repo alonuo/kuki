@@ -452,3 +452,42 @@ pub struct DbSimpleResult {
     #[serde(default)]
     pub message: String,
 }
+
+// ============================ 播放器对接 ============================
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlayerDto {
+    pub provider: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub base_url: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+    pub deep_link_template: String,
+    pub sort: i32,
+    pub updated_at: String,
+    #[serde(default)]
+    pub is_emby: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlayerLinkDto {
+    pub provider: String,
+    pub name: String,
+    pub deep_link: Option<String>,
+    #[serde(default)]
+    pub base_url: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlayLinkDto {
+    pub ok: bool,
+    pub media_id: i64,
+    pub title: String,
+    pub url: String,
+    pub token: String,
+    pub expires_in: i64,
+    pub expires_at: String,
+    pub players: Vec<PlayerLinkDto>,
+}

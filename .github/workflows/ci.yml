@@ -38,6 +38,7 @@ jobs:
       CK_ENCRYPTION_KEY: ci-cookie-encryption-key-please-change-0123456789
       CLOUD_DRIVER_MOCK: "true"
       PAY_MOCK: "true"
+      EMBY_MOCK: "true"
       STRM_ROOT_DIR: strm_library
     defaults:
       run:

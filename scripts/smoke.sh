@@ -84,7 +84,7 @@ expect_eq "$code" "403" "missing csrf header rejected"
 login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
 expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
 expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
-   "audit:read,cloud:mount,db:manage,media:manage,media:read,pay:manage,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
+   "audit:read,cloud:mount,db:manage,media:manage,media:read,pay:manage,player:manage,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
 
 # 4. 注册 alice（普通用户，自动登录）
 reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
@@ -818,6 +818,77 @@ expect_eq "$(echo "$cleared" | jq -r .removed)" "true" "saved custom connection 
 conn3=$(api "$ADMIN_JAR" GET /api/db/connection)
 expect_eq "$(echo "$conn3" | jq -r '.saved == null')" "true" "saved custom connection cleared"
 
+# 14j. 播放器对接：Emby（EMBY_MOCK=true 演示响应）+ Infuse/SenPlayer/Hills 模板 + 签名播放链接（免登录 302 直链）
+p=$(api "$ALICE_JAR" GET /api/players)
+expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="emby")] | length')" "1" "players list includes emby"
+expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="infuse")][0].deep_link_template | startswith("infuse://")]')" "true" "infuse default deep link template"
+expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="senplayer")] | length')" "1" "players list includes senplayer"
+expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="hills")] | length')" "1" "players list includes hills"
+expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="generic")] | length')" "1" "players list includes generic"
+expect_eq "$(echo "$p" | jq -r 'all(.has_api_key == false)')" "true" "regular user does not see api key flags"
+code=$(status_code "$ALICE_JAR" PUT /api/players/emby '{"name":"Emby","enabled":true}')
+expect_eq "$code" "403" "regular user cannot update players"
+code=$(status_code "$ALICE_JAR" POST /api/players/emby/test '{}')
+expect_eq "$code" "403" "regular user cannot test emby"
+code=$(status_code "$ALICE_JAR" GET /api/players/emby/libraries)
+expect_eq "$code" "403" "regular user cannot list emby libraries"
+code=$(status_code "$ADMIN_JAR" PUT /api/players/unknown '{"name":"x"}')
+expect_eq "$code" "400" "unknown player provider rejected"
+code=$(status_code "$ADMIN_JAR" PUT /api/players/emby '{"name":"Emby","enabled":true,"base_url":"ftp://bad"}')
+expect_eq "$code" "400" "invalid player base url rejected"
+
+# 管理员：保存 Emby 配置（API Key 加密存储、不回显）→ 演示模式测试连接 / 媒体库 / 扫描 / 会话
+upd=$(post_json "$ADMIN_JAR" PUT /api/players/emby '{"name":"Emby","description":"家庭 Emby","enabled":true,"base_url":"http://emby.local:8096","deep_link_template":"","sort":10,"api_key":"emby-secret-key-123"}')
+expect_eq "$(echo "$upd" | jq -r .has_api_key)" "true" "admin saves emby api key (encrypted)"
+expect_eq "$(echo "$upd" | jq -r '.base_url')" "http://emby.local:8096" "admin saves emby base url"
+expect_eq "$(echo "$upd" | jq -r 'has("api_key") | not')" "true" "emby api key never echoed"
+et=$(post_json "$ADMIN_JAR" POST /api/players/emby/test '{}')
+expect_eq "$(echo "$et" | jq -r .ok)" "true" "emby test connection (mock)"
+expect_eq "$(echo "$et" | jq -r .mock)" "true" "emby test uses mock mode in CI"
+expect_eq "$(echo "$et" | jq -r '.version | length > 0')" "true" "emby test reports version"
+el=$(api "$ADMIN_JAR" GET /api/players/emby/libraries)
+expect_eq "$(echo "$el" | jq -r '.items | length >= 1')" "true" "emby lists libraries (mock)"
+er=$(post_json "$ADMIN_JAR" POST /api/players/emby/refresh '{}')
+expect_eq "$(echo "$er" | jq -r .ok)" "true" "emby triggers library refresh (mock)"
+es=$(api "$ADMIN_JAR" GET /api/players/emby/sessions)
+expect_eq "$(echo "$es" | jq -r '.items | type')" "array" "emby sessions returns array (mock)"
+upd2=$(post_json "$ADMIN_JAR" PUT /api/players/emby '{"name":"Emby","description":"家庭 Emby","enabled":true,"base_url":"http://emby.local:8096","deep_link_template":"","sort":10}')
+expect_eq "$(echo "$upd2" | jq -r .has_api_key)" "true" "emby api key kept when omitted"
+upd3=$(post_json "$ADMIN_JAR" PUT /api/players/senplayer '{"name":"SenPlayer","description":"自定义 Scheme","enabled":true,"base_url":"","deep_link_template":"senplayer://play?url={encoded_url}","sort":30}')
+expect_eq "$(echo "$upd3" | jq -r .deep_link_template)" "senplayer://play?url={encoded_url}" "admin configures senplayer template"
+upd4=$(post_json "$ADMIN_JAR" PUT /api/players/hills '{"name":"Hills","description":"自定义 Scheme","enabled":true,"base_url":"","deep_link_template":"hills://play?url={encoded_url}","sort":40}')
+expect_eq "$(echo "$upd4" | jq -r .deep_link_template)" "hills://play?url={encoded_url}" "admin configures hills template"
+
+# 签名播放链接：需先把资源转存到本人网盘（alice 仍绑定 123 CK）
+pm=$(post_json "$ADMIN_JAR" POST /api/media '{"title":"播放器测试资源","category":"电影","provider":"123","share_url":"https://www.123pan.com/s/player1","access_code":"","description":"播放器对接测试"}')
+PM_ID=$(echo "$pm" | jq -r .id)
+code=$(status_code "$ALICE_JAR" POST /api/play/links "{\"media_id\":$PM_ID}")
+expect_eq "$code" "400" "play link rejected before transfer"
+tr2=$(post_json "$ALICE_JAR" POST "/api/media/$PM_ID/transfer" '{}')
+expect_eq "$(echo "$tr2" | jq -r .ok)" "true" "alice transfers media for player link"
+plink=$(post_json "$ALICE_JAR" POST /api/play/links "{\"media_id\":$PM_ID,\"ttl_secs\":600}")
+expect_eq "$(echo "$plink" | jq -r .ok)" "true" "alice creates signed play link"
+expect_eq "$(echo "$plink" | jq -r '.url | contains("/api/play/")')" "true" "signed play link points to panel play endpoint"
+expect_eq "$(echo "$plink" | jq -r .expires_in)" "600" "signed play link honours ttl"
+expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="infuse")][0].deep_link | startswith("infuse://x-callback-url/play?url=")]')" "true" "infuse deep link generated"
+expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="senplayer")][0].deep_link | startswith("senplayer://play?url=")]')" "true" "senplayer deep link generated from custom template"
+expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="hills")][0].deep_link | startswith("hills://play?url=")]')" "true" "hills deep link generated from custom template"
+expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="emby")][0].base_url')" "http://emby.local:8096" "emby server url exposed to users"
+PLAY_TOKEN=$(echo "$plink" | jq -r .token)
+# 外部播放器免登录访问签名链接 → 302 跳转到网盘直链（mock 驱动）
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/play/$PLAY_TOKEN")
+expect_eq "$code" "302" "public signed play link redirects without cookies"
+loc=$(curl -s -o /dev/null -w '%{redirect_url}' "$BASE/api/play/$PLAY_TOKEN")
+echo "$loc" | grep -q "mock.cdn.local" && echo "OK: signed play link redirects to cloud play url" || { echo "FAIL: unexpected redirect '$loc'"; exit 1; }
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/play/not-a-valid-token")
+expect_eq "$code" "401" "malformed signed play token rejected"
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/play/${PLAY_TOKEN}x")
+expect_eq "$code" "401" "modified signed play token rejected"
+# 清理网盘副本后旧链接立即失效：alice 看完 → 清理 → 旧链接 404
+post_json "$ALICE_JAR" POST "/api/media/$PM_ID/watched" '{}' >/dev/null
+post_json "$ALICE_JAR" POST "/api/media/$PM_ID/cleanup" '{}' >/dev/null
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/play/$PLAY_TOKEN")
+expect_eq "$code" "404" "signed play link invalid after cleanup"
 # 15. 审计日志
 audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
@@ -845,7 +916,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2_items=$(for p in 1 2 3 4 5; do api "$ADMIN2_JAR" GET "/api/audit?page=$p&limit=100" | jq -c '.items[]'; done)
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete db.query db.query_failed db.maintenance db.session_terminate db.export db.backup db.restore db.restore_failed db.connection_test db.connection_save db.connection_clear; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete db.query db.query_failed db.maintenance db.session_terminate db.export db.backup db.restore db.restore_failed db.connection_test db.connection_save db.connection_clear player.update player.emby_test player.emby_libraries player.emby_refresh play.link; do
   echo "$audit2_items" | jq -e --arg a "$action" 'select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

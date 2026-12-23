@@ -3,6 +3,7 @@ mod mount_page;
 mod strm_page;
 mod pay_page;
 mod db_page;
+mod player_page;
 mod pages;
 mod types;
 mod ui;

@@ -10,6 +10,7 @@ pub mod mounts;
 pub mod strm;
 pub mod pay;
 pub mod db;
+pub mod players;
 
 use axum::{
     extract::{DefaultBodyLimit, Request},
@@ -126,6 +127,14 @@ pub fn api_router() -> Router<AppState> {
             "/db/restore",
             post(db::restore).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
+        .route("/players", get(players::list_players))
+        .route("/players/{provider}", put(players::update_player))
+        .route("/players/emby/test", post(players::emby_test))
+        .route("/players/emby/refresh", post(players::emby_refresh))
+        .route("/players/emby/libraries", get(players::emby_libraries))
+        .route("/players/emby/sessions", get(players::emby_sessions))
+        .route("/play/links", post(players::create_play_link))
+        .route("/play/{token}", get(players::public_play))
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route("/db/connection", get(db::get_connection))
         .route("/db/connection/test", post(db::test_connection))
