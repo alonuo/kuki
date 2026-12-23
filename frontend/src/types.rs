@@ -192,5 +192,42 @@ pub struct StrmRunResp {
     pub removed: i64,
     pub failed: i64,
     pub scraped: i64,
+    #[serde(default)]
+    pub skipped: i64,
     pub message: String,
+}
+
+/// 全局刮削设置（命名模板 / 刮削开关 / 语言）
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ScrapeSettingsDto {
+    pub movie_dir_tpl: String,
+    pub movie_file_tpl: String,
+    pub tv_dir_tpl: String,
+    pub season_dir_tpl: String,
+    pub tv_file_tpl: String,
+    pub unmatched_dir: String,
+    pub write_nfo: bool,
+    pub download_poster: bool,
+    pub language: String,
+}
+
+/// 刮削规则
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ScrapeRuleDto {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub job_id: Option<i64>,
+    pub job_name: Option<String>,
+    pub match_mode: String,
+    pub pattern: String,
+    pub action: String,
+    pub tmdb_id: Option<i64>,
+    pub tmdb_media_type: String,
+    pub rename_title: String,
+    pub rename_year: String,
+    pub rename_season: Option<i32>,
+    pub rename_episode: Option<i32>,
+    pub note: String,
 }

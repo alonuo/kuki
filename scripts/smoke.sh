@@ -377,6 +377,95 @@ if [ -d "$STRM_LOCAL" ]; then
 fi
 expect_eq "$(api "$ADMIN_JAR" GET /api/strm/jobs | jq -r 'length')" "0" "strm job list empty after deletion"
 
+# 14d-3. 刮削规则与命名模板（mock 驱动：开启刮削时生成确定性演示刮削结果，不请求 TMDB）
+SCRAPE_LOCAL="${STRM_ROOT_DIR:-strm_library}/scrape"
+rm -rf "$SCRAPE_LOCAL"
+
+code=$(status_code "$ALICE_JAR" GET /api/strm/rules)
+expect_eq "$code" "403" "regular user cannot manage scrape rules"
+code=$(status_code "$ALICE_JAR" GET /api/strm/settings)
+expect_eq "$code" "403" "regular user cannot read strm scrape settings"
+
+defset=$(api "$ADMIN_JAR" GET /api/strm/settings)
+expect_eq "$(echo "$defset" | jq -r .movie_file_tpl)" "{title} ({year})" "default movie template"
+expect_eq "$(echo "$defset" | jq -r .language)" "zh-CN" "default scrape language"
+
+code=$(status_code "$ADMIN_JAR" PUT /api/strm/settings '{"movie_file_tpl":"a/b"}')
+expect_eq "$code" "400" "settings reject slash in file template"
+code=$(status_code "$ADMIN_JAR" PUT /api/strm/settings '{"language":"xx-XX"}')
+expect_eq "$code" "400" "settings reject unsupported language"
+
+set2=$(post_json "$ADMIN_JAR" PUT /api/strm/settings '{"movie_file_tpl":"{title} [{year}]","tv_file_tpl":"{title} S{season}E{episode}","unmatched_dir":"未匹配","download_poster":false}')
+expect_eq "$(echo "$set2" | jq -r .movie_file_tpl)" "{title} [{year}]" "admin updates movie file template"
+expect_eq "$(echo "$set2" | jq -r .tv_file_tpl)" "{title} S{season}E{episode}" "admin updates tv file template"
+expect_eq "$(echo "$set2" | jq -r .unmatched_dir)" "未匹配" "admin updates unmatched dir"
+expect_eq "$(echo "$set2" | jq -r .download_poster)" "false" "admin disables poster download"
+expect_eq "$(echo "$set2" | jq -r .movie_dir_tpl)" "{title} ({year})" "unspecified template kept"
+
+code=$(status_code "$ADMIN_JAR" POST /api/strm/rules '{"name":"坏规则","pattern":"x","action":"map_tmdb"}')
+expect_eq "$code" "400" "map_tmdb rule requires tmdb_id"
+code=$(status_code "$ADMIN_JAR" POST /api/strm/rules '{"name":"坏规则2","pattern":"x","action":"rename"}')
+expect_eq "$code" "400" "rename rule requires at least one field"
+code=$(status_code "$ADMIN_JAR" POST /api/strm/rules '{"name":"坏规则3","pattern":"x","action":"ignore","match_mode":"regex"}')
+expect_eq "$code" "400" "rule rejects unsupported match mode"
+
+rule1=$(post_json "$ADMIN_JAR" POST /api/strm/rules '{"name":"忽略流浪地球","pattern":"流浪","match_mode":"contains","action":"ignore","priority":1}')
+expect_eq "$(echo "$rule1" | jq -r .action)" "ignore" "admin creates ignore rule"
+RULE1_ID=$(echo "$rule1" | jq -r .id)
+rule2=$(post_json "$ADMIN_JAR" POST /api/strm/rules '{"name":"改名星际穿越","pattern":"星际","match_mode":"prefix","action":"rename","priority":10,"rename_title":"星际穿越 IMAX","rename_year":"2014"}')
+expect_eq "$(echo "$rule2" | jq -r .rename_year)" "2014" "admin creates rename rule"
+RULE2_ID=$(echo "$rule2" | jq -r .id)
+
+sjob_body=$(printf '{"name":"115 刮削规则测试","mount_id":%s,"local_dir":"scrape","scrape_tmdb":true,"schedule_mode":"manual","realtime":false,"enabled":true}' "$MOUNT_ID")
+sjob=$(post_json "$ADMIN_JAR" POST /api/strm/jobs "$sjob_body")
+SJOB_ID=$(echo "$sjob" | jq -r .id)
+expect_eq "$(echo "$sjob" | jq -r .scrape_tmdb)" "true" "scrape job created"
+
+rule3_body=$(printf '{"name":"指定三体 TMDB","pattern":"三体","match_mode":"contains","action":"map_tmdb","priority":20,"tmdb_id":123456,"tmdb_media_type":"tv","rename_title":"三体重置","job_id":%s}' "$SJOB_ID")
+rule3=$(post_json "$ADMIN_JAR" POST /api/strm/rules "$rule3_body")
+expect_eq "$(echo "$rule3" | jq -r .tmdb_id)" "123456" "admin creates map_tmdb rule bound to job"
+RULE3_ID=$(echo "$rule3" | jq -r .id)
+expect_eq "$(echo "$rule3" | jq -r .job_id)" "$SJOB_ID" "rule bound to scrape job"
+
+rule3_off_body=$(printf '{"name":"指定三体 TMDB","pattern":"三体","match_mode":"contains","action":"map_tmdb","priority":20,"tmdb_id":123456,"tmdb_media_type":"tv","rename_title":"三体重置","enabled":false,"job_id":%s}' "$SJOB_ID")
+rule3_off=$(post_json "$ADMIN_JAR" PUT "/api/strm/rules/$RULE3_ID" "$rule3_off_body")
+expect_eq "$(echo "$rule3_off" | jq -r .enabled)" "false" "admin disables rule"
+rule3_on_body=$(printf '{"name":"指定三体 TMDB","pattern":"三体","match_mode":"contains","action":"map_tmdb","priority":20,"tmdb_id":123456,"tmdb_media_type":"tv","rename_title":"三体重置","job_id":%s}' "$SJOB_ID")
+rule3_on=$(post_json "$ADMIN_JAR" PUT "/api/strm/rules/$RULE3_ID" "$rule3_on_body")
+expect_eq "$(echo "$rule3_on" | jq -r .enabled)" "true" "admin re-enables rule"
+
+rl=$(api "$ADMIN_JAR" GET /api/strm/rules)
+expect_eq "$(echo "$rl" | jq -r 'length')" "3" "three scrape rules listed"
+expect_eq "$(echo "$rl" | jq -r '.[0].priority')" "1" "rules sorted by priority"
+
+srun=$(post_json "$ADMIN_JAR" POST "/api/strm/jobs/$SJOB_ID/run" '{}')
+expect_eq "$(echo "$srun" | jq -r .scanned)" "4" "scrape run scans 4 videos"
+expect_eq "$(echo "$srun" | jq -r .skipped)" "1" "ignore rule skips 1 file"
+expect_eq "$(echo "$srun" | jq -r .generated)" "3" "scrape run generates 3 strm"
+expect_eq "$(echo "$srun" | jq -r .scraped)" "3" "demo scrape produces 3 results"
+expect_eq "$(find "$SCRAPE_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "3" "3 strm files generated with rules"
+test -f "$SCRAPE_LOCAL/星际穿越 IMAX (2014)/星际穿越 IMAX [2014].strm" || { echo "FAIL: rename rule template not applied"; find "$SCRAPE_LOCAL" -type f; exit 1; }
+echo "OK: rename rule + custom movie template applied"
+test -f "$SCRAPE_LOCAL/三体重置 (2024)/Season 01/三体重置 S01E01.strm" || { echo "FAIL: map_tmdb rule tv template not applied"; find "$SCRAPE_LOCAL" -type f; exit 1; }
+test -f "$SCRAPE_LOCAL/三体重置 (2024)/Season 01/三体重置 S01E02.strm" || { echo "FAIL: map_tmdb rule tv template not applied (ep2)"; find "$SCRAPE_LOCAL" -type f; exit 1; }
+echo "OK: map_tmdb rule + custom tv template applied"
+expect_eq "$(find "$SCRAPE_LOCAL" -type f -name '*.strm' -path '*流浪*' | wc -l | tr -d ' ')" "0" "ignored file has no strm"
+test -f "$SCRAPE_LOCAL/星际穿越 IMAX (2014)/movie.nfo" || { echo "FAIL: movie nfo missing"; exit 1; }
+test -f "$SCRAPE_LOCAL/三体重置 (2024)/tvshow.nfo" || { echo "FAIL: tv nfo missing"; exit 1; }
+echo "OK: nfo files written into template dirs"
+expect_eq "$(find "$SCRAPE_LOCAL" -type f -name 'poster.jpg' | wc -l | tr -d ' ')" "0" "poster download disabled respected"
+
+delr=$(api "$ADMIN_JAR" DELETE "/api/strm/rules/$RULE1_ID")
+expect_eq "$(echo "$delr" | jq -r .ok)" "true" "admin deletes ignore rule"
+api "$ADMIN_JAR" DELETE "/api/strm/rules/$RULE2_ID" >/dev/null
+api "$ADMIN_JAR" DELETE "/api/strm/rules/$RULE3_ID" >/dev/null
+expect_eq "$(api "$ADMIN_JAR" GET /api/strm/rules | jq -r 'length')" "0" "all scrape rules deleted"
+del_sjob=$(api "$ADMIN_JAR" DELETE "/api/strm/jobs/$SJOB_ID")
+expect_eq "$(echo "$del_sjob" | jq -r .remote_untouched)" "true" "deleting scrape job leaves remote untouched"
+restore=$(post_json "$ADMIN_JAR" PUT /api/strm/settings '{"movie_file_tpl":"{title} ({year})","tv_file_tpl":"{title} - S{season}E{episode}","unmatched_dir":"_未识别","download_poster":true}')
+expect_eq "$(echo "$restore" | jq -r .download_poster)" "true" "strm scrape settings restored"
+expect_eq "$(echo "$restore" | jq -r .movie_file_tpl)" "{title} ({year})" "movie file template restored"
+
 # 删除挂载仅删除本地记录，远端不受影响
 delmnt=$(api "$ADMIN_JAR" DELETE "/api/mounts/$MOUNT_ID")
 expect_eq "$(echo "$delmnt" | jq -r .remote_untouched)" "true" "deleting mount leaves remote untouched"
@@ -418,8 +507,9 @@ audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
 test "$total" -ge 10 || { echo "FAIL: audit total too small ($total)"; exit 1; }
 echo "OK: audit log total=$total"
+audit_items=$(for p in 1 2 3 4 5; do api "$ADMIN_JAR" GET "/api/audit?page=$p&limit=100" | jq -c '.items[]'; done)
 for action in auth.login auth.login_failed auth.register user.create user.set_roles user.update role.create role.update role.delete auth.password_reset auth.password_change; do
-  echo "$audit" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
+  echo "$audit_items" | jq -e --arg a "$action" 'select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done
 
@@ -438,9 +528,9 @@ code=$(status_code "$ADMIN2_JAR" GET "/api/users/$BOB_ID")
 expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
-audit2=$(api "$ADMIN2_JAR" GET "/api/audit?page=1&limit=100")
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run; do
-  echo "$audit2" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
+audit2_items=$(for p in 1 2 3 4 5; do api "$ADMIN2_JAR" GET "/api/audit?page=$p&limit=100" | jq -c '.items[]'; done)
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete; do
+  echo "$audit2_items" | jq -e --arg a "$action" 'select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done
 

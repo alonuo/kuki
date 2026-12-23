@@ -69,6 +69,18 @@ pub fn api_router() -> Router<AppState> {
             put(strm::update_job).delete(strm::delete_job),
         )
         .route("/strm/jobs/{id}/run", post(strm::run_job))
+        .route(
+            "/strm/settings",
+            get(strm::get_settings).put(strm::update_settings),
+        )
+        .route(
+            "/strm/rules",
+            get(strm::list_rules).post(strm::create_rule),
+        )
+        .route(
+            "/strm/rules/{id}",
+            put(strm::update_rule).delete(strm::delete_rule),
+        )
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route(
             "/mounts/{id}",

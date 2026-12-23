@@ -11,6 +11,7 @@ mod error;
 mod models;
 mod routes;
 mod strm;
+mod strm_rules;
 
 use std::sync::Arc;
 

@@ -480,3 +480,29 @@ pub async fn run_strm_job(id: i64) -> Result<StrmRunResp, String> {
     )
     .await
 }
+
+// ---------------- STRM 刮削规则与模板设置 ----------------
+
+pub async fn get_strm_settings() -> Result<ScrapeSettingsDto, String> {
+    get_json("/api/strm/settings").await
+}
+
+pub async fn update_strm_settings(body: &serde_json::Value) -> Result<ScrapeSettingsDto, String> {
+    send_json(Request::put("/api/strm/settings"), body).await
+}
+
+pub async fn list_strm_rules() -> Result<Vec<ScrapeRuleDto>, String> {
+    get_json("/api/strm/rules").await
+}
+
+pub async fn create_strm_rule(body: &serde_json::Value) -> Result<ScrapeRuleDto, String> {
+    send_json(Request::post("/api/strm/rules"), body).await
+}
+
+pub async fn update_strm_rule(id: i64, body: &serde_json::Value) -> Result<ScrapeRuleDto, String> {
+    send_json(Request::put(&format!("/api/strm/rules/{id}")), body).await
+}
+
+pub async fn delete_strm_rule(id: i64) -> Result<(), String> {
+    ok_unit(send_empty::<serde_json::Value>(Request::delete(&format!("/api/strm/rules/{id}"))).await)
+}

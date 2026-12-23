@@ -19,7 +19,7 @@ use serde::Serialize;
 use sqlx::FromRow;
 
 use crate::{
-    cloud, cloud_driver, cloud_transfer, config::Config, error::ApiError, tmdb, AppState,
+    cloud, cloud_driver, cloud_transfer, config::Config, error::ApiError, strm_rules, tmdb, AppState,
 };
 
 pub const MAX_SCAN_DIRS: usize = 300;
@@ -73,6 +73,7 @@ pub struct RunSummary {
     pub removed: i64,
     pub failed: i64,
     pub scraped: i64,
+    pub skipped: i64,
     pub message: String,
 }
 
@@ -388,54 +389,6 @@ pub struct ScrapeResult {
     pub poster_url: String,
 }
 
-fn title_with_year(title: &str, year: &str) -> String {
-    let t = sanitize_segment(title);
-    if year.trim().is_empty() {
-        t
-    } else {
-        format!("{t} ({})", year.trim())
-    }
-}
-
-/// 生成（.strm 相对路径, nfo 相对路径, poster 相对路径）。
-/// 有刮削结果时按「标题 (年份)」归档；否则放到 `_未识别/` 下。
-pub fn plan_rel_paths(
-    parsed: &ParsedName,
-    scrape: Option<&ScrapeResult>,
-    file_name: &str,
-) -> (String, Option<String>, Option<String>) {
-    match scrape {
-        Some(s) => {
-            let dir = title_with_year(&s.title, &s.year);
-            let is_tv = s.media_type == "tv" && parsed.season.is_some();
-            if is_tv {
-                let season = parsed.season.unwrap_or(1);
-                let episode = parsed.episode.unwrap_or(1);
-                let dir2 = format!("{dir}/Season {season:02}");
-                let rel = format!(
-                    "{dir2}/{} - S{season:02}E{episode:02}.strm",
-                    sanitize_segment(&s.title)
-                );
-                (rel, Some(format!("{dir}/tvshow.nfo")), Some(format!("{dir}/poster.jpg")))
-            } else {
-                let rel = format!("{dir}/{}.strm", sanitize_segment(&title_with_year(&s.title, &s.year)));
-                (rel, Some(format!("{dir}/movie.nfo")), Some(format!("{dir}/poster.jpg")))
-            }
-        }
-        None => {
-            let stem = match file_name.rsplit_once('.') {
-                Some((left, _)) => left,
-                None => file_name,
-            };
-            (
-                format!("_未识别/{}.strm", sanitize_segment(stem)),
-                None,
-                None,
-            )
-        }
-    }
-}
-
 /// 同一目标路径冲突时追加序号（以最新扫描到的文件为准保留，其它追加 [2]、[3]…）。
 pub fn dedupe_rel_path(rel: String, used: &mut HashSet<String>) -> String {
     if used.insert(rel.clone()) {
@@ -655,33 +608,113 @@ async fn scan_remote(
     Ok(files)
 }
 
-async fn scrape_one(api_key: &str, parsed: &ParsedName) -> Option<ScrapeResult> {
-    let media_type = if parsed.season.is_some() && parsed.episode.is_some() {
+fn stable_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// 刮削单个文件：支持规则覆盖（强制类型 / 指定 TMDB ID / 改名标题与年份）与语言设置。
+/// 演示模式（cloud_driver_mock=true 且非生产）下不访问 TMDB，生成确定性的演示刮削结果。
+#[allow(clippy::too_many_arguments)]
+async fn scrape_one(
+    api_key: &str,
+    parsed: &ParsedName,
+    forced_type: Option<&str>,
+    forced_tmdb_id: Option<i64>,
+    title_override: Option<&str>,
+    year_override: Option<&str>,
+    language: &str,
+    mock: bool,
+) -> Option<ScrapeResult> {
+    let inferred = if parsed.season.is_some() || parsed.episode.is_some() {
         "tv"
     } else {
         "movie"
     };
-    let query = parsed.title.trim();
-    if query.is_empty() {
+    let media_type = match forced_type {
+        Some("tv") => "tv",
+        Some("movie") => "movie",
+        _ => inferred,
+    };
+    let title_override = title_override.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let year_override = year_override.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let query = title_override
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| parsed.title.trim().to_string());
+
+    if mock {
+        if query.is_empty() && forced_tmdb_id.is_none() {
+            return None;
+        }
+        let seed = format!(
+            "{query}|{media_type}|{}",
+            forced_tmdb_id.map(|v| v.to_string()).unwrap_or_default()
+        );
+        let tmdb_id =
+            forced_tmdb_id.unwrap_or_else(|| (stable_hash(&seed) % 900_000 + 100_000) as i64);
+        let year = year_override
+            .map(|s| s.to_string())
+            .or_else(|| parsed.year.clone())
+            .unwrap_or_else(|| "2024".to_string());
+        return Some(ScrapeResult {
+            media_type: media_type.to_string(),
+            tmdb_id,
+            title: if query.is_empty() {
+                format!("TMDB #{tmdb_id}")
+            } else {
+                query
+            },
+            year,
+            overview: "（演示模式刮削结果，未请求 TMDB）".to_string(),
+            poster_url: String::new(),
+        });
+    }
+
+    let key = api_key.trim();
+    if key.is_empty() {
         return None;
     }
-    let results = tmdb::search(api_key, media_type, query).await.ok()?;
-    let chosen = if let Some(year) = parsed.year.as_deref() {
-        results
-            .iter()
-            .find(|r| r.release_date.starts_with(year))
-            .or_else(|| results.first())?
-    } else {
-        results.first()?
-    };
-    let year: String = chosen.release_date.chars().take(4).collect();
+    let mut item: Option<tmdb::TmdbItem> = None;
+    if let Some(id) = forced_tmdb_id {
+        if let Ok(d) = tmdb::detail(key, media_type, id, language).await {
+            item = Some(d);
+        }
+    }
+    if item.is_none() {
+        if query.is_empty() {
+            return None;
+        }
+        let results = tmdb::search_with_lang(key, media_type, &query, language)
+            .await
+            .ok()?;
+        let chosen = if let Some(year) = year_override.or(parsed.year.as_deref()) {
+            results
+                .iter()
+                .find(|r| r.release_date.starts_with(year))
+                .or_else(|| results.first())?
+        } else {
+            results.first()?
+        };
+        item = Some(chosen.clone());
+    }
+    let chosen = item?;
+    let year = year_override
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| chosen.release_date.chars().take(4).collect());
+    let title = title_override
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| chosen.title.clone());
     Some(ScrapeResult {
         media_type: media_type.to_string(),
         tmdb_id: chosen.tmdb_id,
-        title: chosen.title.clone(),
+        title,
         year,
-        overview: chosen.overview.clone(),
-        poster_url: chosen.poster_url.clone(),
+        overview: chosen.overview,
+        poster_url: chosen.poster_url,
     })
 }
 
@@ -817,14 +850,67 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
     let mut generated = 0i64;
     let mut failed = 0i64;
     let mut scraped = 0i64;
+    let mut skipped = 0i64;
     let tmdb_key = state.config.tmdb_api_key.clone();
+    let mocked = state.config.cloud_driver_mock;
+    let settings = strm_rules::load_settings(&state.pool).await?;
+    let rules = strm_rules::load_rules_for_job(&state.pool, job.id).await?;
 
     for f in &files {
-        let parsed = parse_media_name(&f.name);
+        let effect = strm_rules::apply_rules(&rules, job.id, &f.name);
+        if effect.ignore {
+            skipped += 1;
+            continue;
+        }
+        let mut parsed = parse_media_name(&f.name);
+        if let Some(t) = &effect.title_override {
+            parsed.title = t.clone();
+        }
+        if let Some(y) = &effect.year_override {
+            parsed.year = Some(y.clone());
+        }
+        if let Some(s) = effect.season_override {
+            parsed.season = Some(s);
+        }
+        if let Some(e) = effect.episode_override {
+            parsed.episode = Some(e);
+        }
+        let forced_type: Option<&str> = effect.forced_media_type.as_deref();
         let scrape: Option<ScrapeResult> = if job.scrape_tmdb {
-            match tmdb_key.as_deref() {
+            match tmdb_key
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 Some(key) => {
-                    let s = scrape_one(key, &parsed).await;
+                    let s = scrape_one(
+                        key,
+                        &parsed,
+                        forced_type,
+                        effect.tmdb_id,
+                        effect.title_override.as_deref(),
+                        effect.year_override.as_deref(),
+                        &settings.language,
+                        false,
+                    )
+                    .await;
+                    if s.is_some() {
+                        scraped += 1;
+                    }
+                    s
+                }
+                None if mocked => {
+                    let s = scrape_one(
+                        "",
+                        &parsed,
+                        forced_type,
+                        effect.tmdb_id,
+                        effect.title_override.as_deref(),
+                        effect.year_override.as_deref(),
+                        &settings.language,
+                        true,
+                    )
+                    .await;
                     if s.is_some() {
                         scraped += 1;
                     }
@@ -842,7 +928,7 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
             s3key_flag: f.s3key_flag.clone(),
         };
         let url_result = cloud_transfer::play_url_for(
-            state.config.cloud_driver_mock,
+            mocked,
             &provider,
             &cookie,
             &f.id,
@@ -851,48 +937,52 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
         )
         .await;
 
-        let (rel, target_url, media_type, tmdb_id, title, year) = match url_result {
-            Ok(info) => {
-                let (rel_base, _, _) = plan_rel_paths(&parsed, scrape.as_ref(), &f.name);
-                let rel = dedupe_rel_path(rel_base, &mut used_paths);
-                let (mtype, tid, ttl, yr) = match &scrape {
-                    Some(s) => (
-                        s.media_type.clone(),
-                        Some(s.tmdb_id),
-                        s.title.clone(),
-                        s.year.clone(),
-                    ),
-                    None => (
-                        String::new(),
-                        None,
-                        parsed.title.clone(),
-                        parsed.year.clone().unwrap_or_default(),
-                    ),
-                };
-                (rel, info.url, mtype, tid, ttl, yr)
-            }
-            Err(_) => {
-                if let Some(old) = old_map.get(&f.id) {
-                    if !old.target_url.is_empty() {
-                        let rel = dedupe_rel_path(old.local_rel_path.clone(), &mut used_paths);
-                        (
-                            rel,
-                            old.target_url.clone(),
-                            old.media_type.clone(),
-                            old.tmdb_id,
-                            old.title.clone(),
-                            old.year.clone(),
-                        )
+        let (rel, target_url, media_type, tmdb_id, title, year, plan_nfo, plan_poster) =
+            match url_result {
+                Ok(info) => {
+                    let (rel_base, nfo_rel, poster_rel) =
+                        strm_rules::plan_rel_paths_with(&parsed, scrape.as_ref(), &f.name, &settings);
+                    let rel = dedupe_rel_path(rel_base, &mut used_paths);
+                    let (mtype, tid, ttl, yr) = match &scrape {
+                        Some(s) => (
+                            s.media_type.clone(),
+                            Some(s.tmdb_id),
+                            s.title.clone(),
+                            s.year.clone(),
+                        ),
+                        None => (
+                            String::new(),
+                            None,
+                            parsed.title.clone(),
+                            parsed.year.clone().unwrap_or_default(),
+                        ),
+                    };
+                    (rel, info.url, mtype, tid, ttl, yr, nfo_rel, poster_rel)
+                }
+                Err(_) => {
+                    if let Some(old) = old_map.get(&f.id) {
+                        if !old.target_url.is_empty() {
+                            let rel = dedupe_rel_path(old.local_rel_path.clone(), &mut used_paths);
+                            (
+                                rel,
+                                old.target_url.clone(),
+                                old.media_type.clone(),
+                                old.tmdb_id,
+                                old.title.clone(),
+                                old.year.clone(),
+                                None,
+                                None,
+                            )
+                        } else {
+                            failed += 1;
+                            continue;
+                        }
                     } else {
                         failed += 1;
                         continue;
                     }
-                } else {
-                    failed += 1;
-                    continue;
                 }
-            }
-        };
+            };
 
         let abs = root.join(&rel);
         let Some(parent) = abs.parent() else {
@@ -912,12 +1002,21 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
         generated += 1;
 
         if let Some(s) = &scrape {
-            let is_tv = s.media_type == "tv";
-            let nfo = if is_tv { tvshow_nfo(s) } else { movie_nfo(s) };
-            let nfo_path = parent.join(if is_tv { "tvshow.nfo" } else { "movie.nfo" });
-            let _ = tokio::fs::write(&nfo_path, nfo).await;
-            if !s.poster_url.is_empty() {
-                let _ = download_poster(&s.poster_url, &parent.join("poster.jpg")).await;
+            let is_tv = s.media_type == "tv" && (parsed.season.is_some() || parsed.episode.is_some());
+            if let Some(nfo_rel) = &plan_nfo {
+                let nfo = if is_tv { tvshow_nfo(s) } else { movie_nfo(s) };
+                let nfo_abs = root.join(nfo_rel);
+                if let Some(nfo_parent) = nfo_abs.parent() {
+                    let _ = tokio::fs::create_dir_all(nfo_parent).await;
+                }
+                let _ = tokio::fs::write(&nfo_abs, nfo).await;
+            }
+            if let Some(poster_rel) = &plan_poster {
+                let poster_abs = root.join(poster_rel);
+                if let Some(poster_parent) = poster_abs.parent() {
+                    let _ = tokio::fs::create_dir_all(poster_parent).await;
+                }
+                let _ = download_poster(&s.poster_url, &poster_abs).await;
             }
         }
 
@@ -987,7 +1086,7 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
     tx.commit().await?;
 
     let message = format!(
-        "扫描 {scanned} 个视频文件：生成/更新 {generated} 个 strm，TMDB 刮削 {scraped} 个，失败 {failed} 个，清理旧 strm {removed} 个"
+        "扫描 {scanned} 个视频文件（规则忽略 {skipped} 个）：生成/更新 {generated} 个 strm，TMDB 刮削 {scraped} 个，失败 {failed} 个，清理旧 strm {removed} 个"
     );
     tracing::info!(job = %job.name, "{message}");
     Ok(RunSummary {
@@ -997,6 +1096,7 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
         removed,
         failed,
         scraped,
+        skipped,
         message,
     })
 }
@@ -1134,7 +1234,7 @@ mod tests {
             overview: "好看".into(),
             poster_url: "https://img/x.jpg".into(),
         };
-        let (rel, nfo, poster) = plan_rel_paths(&parsed, Some(&scrape), "流浪地球.2019.1080p.mkv");
+        let (rel, nfo, poster) = strm_rules::plan_rel_paths(&parsed, Some(&scrape), "流浪地球.2019.1080p.mkv");
         assert_eq!(rel, "流浪地球 (2019)/流浪地球 (2019).strm");
         assert_eq!(nfo.as_deref(), Some("流浪地球 (2019)/movie.nfo"));
         assert_eq!(poster.as_deref(), Some("流浪地球 (2019)/poster.jpg"));
@@ -1148,11 +1248,11 @@ mod tests {
             overview: String::new(),
             poster_url: String::new(),
         };
-        let (rel2, nfo2, _) = plan_rel_paths(&tv_parsed, Some(&tv_scrape), "三体.S01E02.mkv");
+        let (rel2, nfo2, _) = strm_rules::plan_rel_paths(&tv_parsed, Some(&tv_scrape), "三体.S01E02.mkv");
         assert_eq!(rel2, "三体 (2023)/Season 01/三体 - S01E02.strm");
         assert_eq!(nfo2.as_deref(), Some("三体 (2023)/tvshow.nfo"));
 
-        let (rel3, nfo3, poster3) = plan_rel_paths(&parsed, None, "流浪地球.2019.1080p.mkv");
+        let (rel3, nfo3, poster3) = strm_rules::plan_rel_paths(&parsed, None, "流浪地球.2019.1080p.mkv");
         assert_eq!(rel3, "_未识别/流浪地球.2019.1080p.strm");
         assert!(nfo3.is_none());
         assert!(poster3.is_none());

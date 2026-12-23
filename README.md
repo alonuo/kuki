@@ -164,6 +164,12 @@ docker run -d --name user-panel -p 3000:3000 \
 | PUT | `/api/strm/jobs/{id}` | `strm:manage` | 编辑 STRM 同步任务 |
 | DELETE | `/api/strm/jobs/{id}` | `strm:manage` | 删除任务并清理其生成的本地 `.strm`（不删除网盘文件） |
 | POST | `/api/strm/jobs/{id}/run` | `strm:manage` | 立即运行一次同步（扫描 → 刮削 → 生成/核对 → 删旧），返回运行摘要 |
+| GET | `/api/strm/settings` | `strm:manage` | 读取全局刮削模板 / 语言 / nfo 与海报开关 |
+| PUT | `/api/strm/settings` | `strm:manage` | 更新刮削模板设置（只传需修改字段，逐项校验） |
+| GET | `/api/strm/rules` | `strm:manage` | 刮削规则列表（按优先级排序，含绑定任务名） |
+| POST | `/api/strm/rules` | `strm:manage` | 新建刮削规则（ignore / rename / map_tmdb / set_type） |
+| PUT | `/api/strm/rules/{id}` | `strm:manage` | 更新刮削规则（全量字段） |
+| DELETE | `/api/strm/rules/{id}` | `strm:manage` | 删除刮削规则 |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -228,6 +234,13 @@ docker run -d --name user-panel -p 3000:3000 \
 - **只碰本地**：任务的所有操作只影响 `STRM_ROOT_DIR` 下的本地文件，**绝不会删除网盘中的任何文件**（删除任务返回 `remote_untouched: true` 并清理该任务生成的本地 `.strm`）。
 - **权限与页面**：权限码 `strm:manage`（仅 `admin` 默认拥有）；前端侧边栏「STRM 同步」页可新建 / 编辑 / 删除 / 立即运行任务，并显示上次运行状态与已生成文件数。
 - **目录与容器**：`STRM_ROOT_DIR` 默认 `./strm_library`；Docker 部署建议 `-v /宿主机媒体库路径:/app/strm_library`。
+- **刮削规则（`strm_scrape_rules`）**：管理员在「STRM 同步 → 刮削规则」按文件名（不区分大小写）配置规则：匹配方式 `contains`（包含）/ `prefix`（前缀）/ `suffix`（后缀）/ `equals`（完全相等）；优先级 0-10000（数字越小越先匹配，同一文件可叠加多条）；作用范围可选「全部任务（全局）」或绑定某个同步任务。动作：
+  - `ignore`：跳过该文件不生成 `.strm`（运行摘要 `skipped` 计数）；
+  - `rename`：用规则的标题 / 年份 / 季 / 集覆盖文件名解析结果（同时作为 TMDB 搜索词；规则提供了标题/年份时优先于 TMDB 返回结果）；
+  - `map_tmdb`：强制使用指定的 `tmdb_id` + `media_type`（movie / tv），真实环境调用 `/3/{type}/{id}` 取详情，失败回退搜索；
+  - `set_type`：强制按电影或剧集刮削（影响 TMDB 搜索类型与命名模板）。
+- **命名与模板设置（`strm_scrape_settings`，单行全局表）**：电影 / 剧集目录模板、季目录模板、电影 / 剧集文件名模板、未识别目录，以及刮削语言（zh-CN / zh-TW / en-US / ja-JP）、是否写 `movie.nfo` / `tvshow.nfo`、是否下载 `poster.jpg`。变量：`{title}` `{year}` `{season}`（两位）`{episode}`（两位）`{tmdb_id}` `{original}`；年份为空时空括号自动折叠；目录模板可用 `/` 分多级，文件名模板禁止 `/`；全部经路径安全清理（禁止 `..`、绝对路径与 `: * ? " < > |`）。
+- **演示模式刮削**：`CLOUD_DRIVER_MOCK=true`（仅非生产）且任务开启刮削时，不请求 TMDB 而生成确定性演示刮削结果（标题取规则/解析结果、年份缺省 `2024`、`tmdb_id` 由标题哈希或规则指定），供 CI 冒烟覆盖「规则 + 模板 + nfo」全流程。
 
 ## 登录限流 / 邮件找回密码 / 转存与直链播放
 

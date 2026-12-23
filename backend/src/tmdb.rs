@@ -81,18 +81,76 @@ pub fn poster_url(poster_path: &str) -> String {
     }
 }
 
-pub fn build_search_url(media_type: &str, query: &str) -> String {
+pub fn build_search_url_lang(media_type: &str, query: &str, language: &str) -> String {
     format!(
-        "{TMDB_BASE}/search/{media_type}?language=zh-CN&page=1&query={}",
+        "{TMDB_BASE}/search/{media_type}?language={}&page=1&query={}",
+        url_encode(language),
         url_encode(query)
     )
 }
 
+pub fn build_search_url(media_type: &str, query: &str) -> String {
+    build_search_url_lang(media_type, query, "zh-CN")
+}
+
 /// 调用 TMDB v3 搜索接口。`api_key` 为 v3 API Key，或 v4 Read Access Token（JWT，以 eyJ 开头，走 Bearer 头）。
+fn http_client() -> Result<reqwest::Client, ApiError> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| ApiError::internal(format!("初始化 HTTP 客户端失败：{e}")))
+}
+
+fn apply_auth(request: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
+    if api_key.starts_with("eyJ") {
+        request.bearer_auth(api_key)
+    } else {
+        request.query(&[("api_key", api_key)])
+    }
+}
+
+fn normalize_lang(language: &str) -> &str {
+    let l = language.trim();
+    if l.is_empty() {
+        "zh-CN"
+    } else {
+        l
+    }
+}
+
+fn raw_to_item(raw: TmdbRawItem, media_type: &str) -> TmdbItem {
+    TmdbItem {
+        tmdb_id: raw.id,
+        media_type: media_type.to_string(),
+        title: raw
+            .title
+            .or(raw.name)
+            .unwrap_or_else(|| format!("TMDB #{}", raw.id)),
+        overview: raw.overview.unwrap_or_default(),
+        poster_url: poster_url(raw.poster_path.as_deref().unwrap_or("")),
+        release_date: raw
+            .release_date
+            .or(raw.first_air_date)
+            .unwrap_or_default(),
+        vote_average: raw.vote_average,
+    }
+}
+
+/// 调用 TMDB v3 搜索接口（默认 zh-CN）。`api_key` 为 v3 API Key，或 v4 Read Access Token（JWT，以 eyJ 开头，走 Bearer 头）。
 pub async fn search(
     api_key: &str,
     media_type: &str,
     query: &str,
+) -> Result<Vec<TmdbItem>, ApiError> {
+    search_with_lang(api_key, media_type, query, "zh-CN").await
+}
+
+/// 带语言参数的搜索（language 形如 zh-CN / zh-TW / en-US / ja-JP，空则 zh-CN）。
+pub async fn search_with_lang(
+    api_key: &str,
+    media_type: &str,
+    query: &str,
+    language: &str,
 ) -> Result<Vec<TmdbItem>, ApiError> {
     let media_type = validate_media_type(media_type)?;
     let query = query.trim();
@@ -102,21 +160,9 @@ pub async fn search(
     if query.chars().count() > 80 {
         return Err(ApiError::bad_request("搜索关键词不能超过 80 个字符"));
     }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| ApiError::internal(format!("初始化 HTTP 客户端失败：{e}")))?;
-
-    let url = build_search_url(media_type, query);
-    let mut request = client.get(&url).header("Accept", "application/json");
-    if api_key.starts_with("eyJ") {
-        request = request.bearer_auth(api_key);
-    } else {
-        request = request.query(&[("api_key", api_key)]);
-    }
-
-    let resp = request
+    let client = http_client()?;
+    let url = build_search_url_lang(media_type, query, normalize_lang(language));
+    let resp = apply_auth(client.get(&url).header("Accept", "application/json"), api_key)
         .send()
         .await
         .map_err(|e| ApiError::BadGateway(format!("请求 TMDB 失败：{e}")))?;
@@ -131,28 +177,46 @@ pub async fn search(
         .json()
         .await
         .map_err(|e| ApiError::BadGateway(format!("解析 TMDB 响应失败：{e}")))?;
-
-    let items = body
+    Ok(body
         .results
         .into_iter()
         .take(12)
-        .map(|raw| TmdbItem {
-            tmdb_id: raw.id,
-            media_type: media_type.to_string(),
-            title: raw
-                .title
-                .or(raw.name)
-                .unwrap_or_else(|| format!("TMDB #{}", raw.id)),
-            overview: raw.overview.unwrap_or_default(),
-            poster_url: poster_url(raw.poster_path.as_deref().unwrap_or("")),
-            release_date: raw
-                .release_date
-                .or(raw.first_air_date)
-                .unwrap_or_default(),
-            vote_average: raw.vote_average,
-        })
-        .collect();
-    Ok(items)
+        .map(|raw| raw_to_item(raw, media_type))
+        .collect())
+}
+
+/// 按 TMDB ID 直接取详情（刮削规则「指定 TMDB」使用）。
+pub async fn detail(
+    api_key: &str,
+    media_type: &str,
+    id: i64,
+    language: &str,
+) -> Result<TmdbItem, ApiError> {
+    let media_type = validate_media_type(media_type)?;
+    if id <= 0 {
+        return Err(ApiError::bad_request("tmdb_id 必须为正整数"));
+    }
+    let client = http_client()?;
+    let url = format!(
+        "{TMDB_BASE}/{media_type}/{id}?language={}",
+        url_encode(normalize_lang(language))
+    );
+    let resp = apply_auth(client.get(&url).header("Accept", "application/json"), api_key)
+        .send()
+        .await
+        .map_err(|e| ApiError::BadGateway(format!("请求 TMDB 失败：{e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ApiError::BadGateway(format!(
+            "TMDB 返回错误状态：HTTP {}（请检查 TMDB_API_KEY 或 tmdb_id 是否正确）",
+            status.as_u16()
+        )));
+    }
+    let raw: TmdbRawItem = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::BadGateway(format!("解析 TMDB 响应失败：{e}")))?;
+    Ok(raw_to_item(raw, media_type))
 }
 
 #[cfg(test)]
@@ -187,5 +251,9 @@ mod tests {
         assert!(url.starts_with("https://api.themoviedb.org/3/search/movie?"));
         assert!(url.contains("language=zh-CN"));
         assert!(url.contains("query=%E6%98%9F%E9%99%85%E7%A9%BF%E8%B6%8A"));
+        let en = build_search_url_lang("tv", "三体", "en-US");
+        assert!(en.starts_with("https://api.themoviedb.org/3/search/tv?"));
+        assert!(en.contains("language=en-US"));
+        assert_eq!(build_search_url_lang("movie", "x", "zh-CN"), build_search_url("movie", "x"));
     }
 }

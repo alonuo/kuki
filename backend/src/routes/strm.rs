@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{audit, auth, error::ApiError, strm, AppState};
+use crate::{audit, auth, error::ApiError, strm, strm_rules, AppState};
 
 #[derive(Debug, Serialize)]
 pub struct StrmJobDto {
@@ -369,4 +369,382 @@ pub async fn run_job(
     )
     .await;
     Ok(Json(summary))
+}
+
+// ============================ 刮削规则与全局设置 ============================
+
+#[derive(Deserialize)]
+pub struct UpdateSettingsReq {
+    movie_dir_tpl: Option<String>,
+    movie_file_tpl: Option<String>,
+    tv_dir_tpl: Option<String>,
+    season_dir_tpl: Option<String>,
+    tv_file_tpl: Option<String>,
+    unmatched_dir: Option<String>,
+    write_nfo: Option<bool>,
+    download_poster: Option<bool>,
+    language: Option<String>,
+}
+
+pub async fn get_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<strm_rules::ScrapeSettings>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    Ok(Json(strm_rules::load_settings(&state.pool).await?))
+}
+
+pub async fn update_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateSettingsReq>,
+) -> Result<Json<strm_rules::ScrapeSettings>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    let cur = strm_rules::load_settings(&state.pool).await?;
+    let patch = strm_rules::SettingsPatch {
+        movie_dir_tpl: body.movie_dir_tpl,
+        movie_file_tpl: body.movie_file_tpl,
+        tv_dir_tpl: body.tv_dir_tpl,
+        season_dir_tpl: body.season_dir_tpl,
+        tv_file_tpl: body.tv_file_tpl,
+        unmatched_dir: body.unmatched_dir,
+        write_nfo: body.write_nfo,
+        download_poster: body.download_poster,
+        language: body.language,
+    };
+    let next = strm_rules::apply_settings_patch(cur, patch)?;
+    sqlx::query(
+        "UPDATE strm_scrape_settings SET movie_dir_tpl = $1, movie_file_tpl = $2, tv_dir_tpl = $3, \
+         season_dir_tpl = $4, tv_file_tpl = $5, unmatched_dir = $6, write_nfo = $7, \
+         download_poster = $8, language = $9, updated_by = $10, updated_at = now() WHERE id = 1",
+    )
+    .bind(&next.movie_dir_tpl)
+    .bind(&next.movie_file_tpl)
+    .bind(&next.tv_dir_tpl)
+    .bind(&next.season_dir_tpl)
+    .bind(&next.tv_file_tpl)
+    .bind(&next.unmatched_dir)
+    .bind(next.write_nfo)
+    .bind(next.download_poster)
+    .bind(&next.language)
+    .bind(actor.id)
+    .execute(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.settings_update",
+        "strm",
+        "settings",
+        &format!(
+            "更新刮削规则设置：电影目录={}；电影文件={}；剧集目录={}；季目录={}；剧集文件={}；未识别目录={}；写 nfo={}；下载海报={}；语言={}",
+            next.movie_dir_tpl,
+            next.movie_file_tpl,
+            next.tv_dir_tpl,
+            next.season_dir_tpl,
+            next.tv_file_tpl,
+            next.unmatched_dir,
+            next.write_nfo,
+            next.download_poster,
+            next.language
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(next))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScrapeRuleDto {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub job_id: Option<i64>,
+    pub job_name: Option<String>,
+    pub match_mode: String,
+    pub pattern: String,
+    pub action: String,
+    pub tmdb_id: Option<i64>,
+    pub tmdb_media_type: String,
+    pub rename_title: String,
+    pub rename_year: String,
+    pub rename_season: Option<i32>,
+    pub rename_episode: Option<i32>,
+    pub note: String,
+}
+
+#[derive(Deserialize)]
+pub struct RuleReq {
+    name: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_rule_priority")]
+    priority: i32,
+    #[serde(default)]
+    job_id: Option<i64>,
+    #[serde(default = "default_contains")]
+    match_mode: String,
+    pattern: String,
+    action: String,
+    #[serde(default)]
+    tmdb_id: Option<i64>,
+    #[serde(default = "default_movie")]
+    tmdb_media_type: String,
+    #[serde(default)]
+    rename_title: String,
+    #[serde(default)]
+    rename_year: String,
+    #[serde(default)]
+    rename_season: Option<i32>,
+    #[serde(default)]
+    rename_episode: Option<i32>,
+    #[serde(default)]
+    note: String,
+}
+
+fn default_rule_priority() -> i32 {
+    100
+}
+
+fn default_contains() -> String {
+    "contains".to_string()
+}
+
+fn default_movie() -> String {
+    "movie".to_string()
+}
+
+impl RuleReq {
+    fn into_input(self) -> strm_rules::RuleInput {
+        strm_rules::RuleInput {
+            name: self.name,
+            enabled: self.enabled,
+            priority: self.priority,
+            job_id: self.job_id,
+            match_mode: self.match_mode,
+            pattern: self.pattern,
+            action: self.action,
+            tmdb_id: self.tmdb_id,
+            tmdb_media_type: self.tmdb_media_type,
+            rename_title: self.rename_title,
+            rename_year: self.rename_year,
+            rename_season: self.rename_season,
+            rename_episode: self.rename_episode,
+            note: self.note,
+        }
+        .trimmed()
+    }
+}
+
+async fn validate_rule_job(pool: &sqlx::PgPool, job_id: Option<i64>) -> Result<(), ApiError> {
+    if let Some(jid) = job_id {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT id FROM strm_jobs WHERE id = $1")
+            .bind(jid)
+            .fetch_optional(pool)
+            .await?;
+        if row.is_none() {
+            return Err(ApiError::bad_request("规则绑定的同步任务不存在"));
+        }
+    }
+    Ok(())
+}
+
+async fn rule_dto(state: &AppState, rule: strm_rules::ScrapeRule) -> Result<ScrapeRuleDto, ApiError> {
+    let job_name: Option<String> = match rule.job_id {
+        Some(jid) => sqlx::query_as::<_, (String,)>("SELECT name FROM strm_jobs WHERE id = $1")
+            .bind(jid)
+            .fetch_optional(&state.pool)
+            .await?
+            .map(|(n,)| n),
+        None => None,
+    };
+    Ok(ScrapeRuleDto {
+        id: rule.id,
+        name: rule.name,
+        enabled: rule.enabled,
+        priority: rule.priority,
+        job_id: rule.job_id,
+        job_name,
+        match_mode: rule.match_mode,
+        pattern: rule.pattern,
+        action: rule.action,
+        tmdb_id: rule.tmdb_id,
+        tmdb_media_type: rule.tmdb_media_type,
+        rename_title: rule.rename_title,
+        rename_year: rule.rename_year,
+        rename_season: rule.rename_season,
+        rename_episode: rule.rename_episode,
+        note: rule.note,
+    })
+}
+
+fn action_label(action: &str) -> &'static str {
+    match action {
+        "ignore" => "忽略",
+        "rename" => "改名",
+        "map_tmdb" => "指定 TMDB",
+        "set_type" => "强制类型",
+        _ => "未知",
+    }
+}
+
+pub async fn list_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ScrapeRuleDto>>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    let rules = strm_rules::list_rules(&state.pool).await?;
+    let mut out = Vec::with_capacity(rules.len());
+    for rule in rules {
+        out.push(rule_dto(&state, rule).await?);
+    }
+    Ok(Json(out))
+}
+
+pub async fn create_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RuleReq>,
+) -> Result<Json<ScrapeRuleDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    let input = body.into_input();
+    input.validate()?;
+    validate_rule_job(&state.pool, input.job_id).await?;
+
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO strm_scrape_rules (name, enabled, priority, job_id, match_mode, pattern, action, tmdb_id, tmdb_media_type, rename_title, rename_year, rename_season, rename_episode, note, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
+    )
+    .bind(&input.name)
+    .bind(input.enabled)
+    .bind(input.priority)
+    .bind(input.job_id)
+    .bind(&input.match_mode)
+    .bind(&input.pattern)
+    .bind(&input.action)
+    .bind(input.tmdb_id)
+    .bind(&input.tmdb_media_type)
+    .bind(&input.rename_title)
+    .bind(&input.rename_year)
+    .bind(input.rename_season)
+    .bind(input.rename_episode)
+    .bind(&input.note)
+    .bind(actor.id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.rule_create",
+        "strm",
+        &id.to_string(),
+        &format!(
+            "创建刮削规则「{}」：{} {} → {}（优先级 {}）",
+            input.name,
+            input.match_mode,
+            input.pattern,
+            action_label(&input.action),
+            input.priority
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    let rule = strm_rules::load_rule(&state.pool, id).await?;
+    Ok(Json(rule_dto(&state, rule).await?))
+}
+
+pub async fn update_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<RuleReq>,
+) -> Result<Json<ScrapeRuleDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    let _ = strm_rules::load_rule(&state.pool, id).await?;
+    let input = body.into_input();
+    input.validate()?;
+    validate_rule_job(&state.pool, input.job_id).await?;
+
+    sqlx::query(
+        "UPDATE strm_scrape_rules SET name = $1, enabled = $2, priority = $3, job_id = $4, \
+         match_mode = $5, pattern = $6, action = $7, tmdb_id = $8, tmdb_media_type = $9, \
+         rename_title = $10, rename_year = $11, rename_season = $12, rename_episode = $13, \
+         note = $14, updated_at = now() WHERE id = $15",
+    )
+    .bind(&input.name)
+    .bind(input.enabled)
+    .bind(input.priority)
+    .bind(input.job_id)
+    .bind(&input.match_mode)
+    .bind(&input.pattern)
+    .bind(&input.action)
+    .bind(input.tmdb_id)
+    .bind(&input.tmdb_media_type)
+    .bind(&input.rename_title)
+    .bind(&input.rename_year)
+    .bind(input.rename_season)
+    .bind(input.rename_episode)
+    .bind(&input.note)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.rule_update",
+        "strm",
+        &id.to_string(),
+        &format!(
+            "更新刮削规则「{}」：{} {} → {}（优先级 {}，{}）",
+            input.name,
+            input.match_mode,
+            input.pattern,
+            action_label(&input.action),
+            input.priority,
+            if input.enabled { "启用" } else { "停用" }
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    let rule = strm_rules::load_rule(&state.pool, id).await?;
+    Ok(Json(rule_dto(&state, rule).await?))
+}
+
+pub async fn delete_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    let rule = strm_rules::load_rule(&state.pool, id).await?;
+    sqlx::query("DELETE FROM strm_scrape_rules WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.rule_delete",
+        "strm",
+        &id.to_string(),
+        &format!("删除刮削规则「{}」（{} {}）", rule.name, rule.match_mode, rule.pattern),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
 }
