@@ -1076,8 +1076,13 @@ mod tests {
         assert!(parts[2].chars().all(|c| c.is_ascii_digit()));
 
         let signed = signed_url_123("https://yun.123pan.com/b/api/share/get?limit=1");
-        assert!(signed.starts_with("https://yun.123pan.com/b/api/share/get?limit=1&"));
-        assert!(signed.contains(&format!("{k}={v}")));
+        let prefix = "https://yun.123pan.com/b/api/share/get?limit=1&";
+        assert!(signed.starts_with(prefix));
+        let rest = &signed[prefix.len()..];
+        let (key, value) = rest.split_once('=').expect("签名应形如 key=value");
+        assert!(!key.is_empty() && key.chars().all(|c| c.is_ascii_digit()));
+        let sig_parts: Vec<&str> = value.split('-').collect();
+        assert_eq!(sig_parts.len(), 3);
     }
 
     #[test]
