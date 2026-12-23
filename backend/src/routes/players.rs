@@ -9,9 +9,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
-    audit, auth, cloud,
+    audit, auth, cloud, cloud_transfer,
     error::ApiError,
-    player,
+    playback, player,
     routes::media::load_media_row,
     AppState,
 };
