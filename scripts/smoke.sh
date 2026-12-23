@@ -336,6 +336,10 @@ bad2=$(printf '{"name":"坏时间","mount_id":%s,"local_dir":"bad","schedule_mod
 code=$(status_code "$ADMIN_JAR" POST /api/strm/jobs "$bad2")
 expect_eq "$code" "400" "strm job rejects invalid schedule hour"
 
+bad3=$(printf '{"name":"坏间隔","mount_id":%s,"local_dir":"bad","realtime_interval_secs":30}' "$MOUNT_ID")
+code=$(status_code "$ADMIN_JAR" POST /api/strm/jobs "$bad3")
+expect_eq "$code" "400" "strm job rejects realtime interval below 60s"
+
 strm_body=$(printf '{"name":"115 电影库同步","mount_id":%s,"local_dir":"smoke","scrape_tmdb":false,"schedule_mode":"weekly","schedule_hour":3,"schedule_minute":30,"schedule_weekday":5,"realtime":true,"realtime_interval_secs":120,"enabled":true}' "$MOUNT_ID")
 job=$(post_json "$ADMIN_JAR" POST /api/strm/jobs "$strm_body")
 STRM_ID=$(echo "$job" | jq -r .id)

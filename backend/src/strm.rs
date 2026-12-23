@@ -26,7 +26,7 @@ pub const MAX_SCAN_DIRS: usize = 300;
 pub const MAX_SCAN_FILES: usize = 3000;
 pub const MAX_SCAN_DEPTH: usize = 6;
 
-const JOB_COLS: &str = "id, name, mount_id, local_dir, scrape_tmdb, schedule_mode, schedule_hour, schedule_minute, schedule_weekday, schedule_day, realtime, realtime_interval_secs, enabled, last_run_at, last_status, last_message, created_by";
+const JOB_COLS: &str = "id, name, mount_id, local_dir, scrape_tmdb, schedule_mode, schedule_hour, schedule_minute, schedule_weekday, schedule_day, realtime, realtime_interval_secs, enabled, last_run_at, last_status, last_message, created_by, fail_count";
 
 /// 同步任务（strm_jobs 表）。
 #[derive(Debug, Clone, FromRow)]
@@ -48,6 +48,7 @@ pub struct StrmJob {
     pub last_status: String,
     pub last_message: String,
     pub created_by: Option<i64>,
+    pub fail_count: i32,
 }
 
 /// 已生成的 strm 记录（strm_files 表）。
@@ -74,6 +75,7 @@ pub struct RunSummary {
     pub failed: i64,
     pub scraped: i64,
     pub skipped: i64,
+    pub unchanged: i64,
     pub message: String,
 }
 
@@ -162,9 +164,9 @@ pub fn validate_schedule(
 }
 
 pub fn validate_interval(secs: i32) -> Result<(), ApiError> {
-    if !(30..=86400).contains(&secs) {
+    if !(60..=86400).contains(&secs) {
         return Err(ApiError::bad_request(
-            "实时监测间隔需为 30-86400 秒（30 秒 ~ 24 小时）",
+            "实时监测间隔需为 60-86400 秒（1 分钟 ~ 24 小时；建议 300 秒以上，避免触发网盘频控）",
         ));
     }
     Ok(())
@@ -494,18 +496,56 @@ pub fn prev_scheduled_at(
     }
 }
 
-fn is_due(job: &StrmJob, now_utc: DateTime<Utc>) -> bool {
-    if !job.enabled {
-        return false;
+/// 网盘接口全局节流：任意两次网盘网络请求之间至少间隔 500ms（跨任务串行），
+/// 避免实时监测或多任务并发时突发大量请求触发 115 / 123 的频控与风控。
+async fn throttle_cloud() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let wait = {
+        let mut guard = LAST.lock().unwrap();
+        let now = std::time::Instant::now();
+        let gap = Duration::from_millis(500);
+        let wait = match *guard {
+            Some(prev) => {
+                let elapsed = now.duration_since(prev);
+                if elapsed < gap {
+                    gap - elapsed
+                } else {
+                    Duration::ZERO
+                }
+            }
+            None => Duration::ZERO,
+        };
+        *guard = Some(now + wait);
+        wait
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
     }
-    if job.realtime {
-        let elapsed = job
-            .last_run_at
-            .map(|t| (now_utc - t).num_seconds())
-            .unwrap_or(i64::MAX);
-        if elapsed >= job.realtime_interval_secs as i64 {
-            return true;
-        }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    No,
+    Realtime,
+    Scheduled,
+}
+
+/// 连续失败后的额外退避秒数：60s、120s、240s… 最长 3600s（被频控/风控时越试越糟，需要冷静期）。
+fn realtime_backoff_secs(fail_count: i32) -> i64 {
+    if fail_count <= 0 {
+        return 0;
+    }
+    let exp = (fail_count - 1).clamp(0, 6) as u32;
+    (60i64 << exp).min(3600)
+}
+
+/// 判断任务当前是否应执行：
+/// - 定时到点 → Scheduled（全量刷新直链）
+/// - 实时监测到期 → Realtime（增量比对，未变化文件不请求网盘）
+/// 实时监测受最小间隔与连续失败退避保护。
+fn due_kind(job: &StrmJob, now_utc: DateTime<Utc>) -> Due {
+    if !job.enabled {
+        return Due::No;
     }
     let now_local = Local::now().naive_local();
     if let Some(prev) = prev_scheduled_at(
@@ -521,16 +561,31 @@ fn is_due(job: &StrmJob, now_utc: DateTime<Utc>) -> bool {
             .earliest()
             .map(|d| d.with_timezone(&Utc))
         {
-            return match job.last_run_at {
+            let scheduled_due = match job.last_run_at {
                 Some(last) => last < prev_utc,
                 None => true,
             };
+            if scheduled_due {
+                return Due::Scheduled;
+            }
         }
     }
-    false
+    if job.realtime {
+        let base = job.realtime_interval_secs.max(60) as i64;
+        let need = base + realtime_backoff_secs(job.fail_count);
+        let elapsed = job
+            .last_run_at
+            .map(|t| (now_utc - t).num_seconds())
+            .unwrap_or(i64::MAX);
+        if elapsed >= need {
+            return Due::Realtime;
+        }
+    }
+    Due::No
 }
 
-/// 后台调度循环：每 20 秒检查一次任务，到点/到达监测间隔就执行。
+/// 后台调度循环：每 20 秒只在本地数据库里检查一次任务（不请求网盘）；
+/// 到点（全量刷新直链）或到达实时监测间隔（增量比对）才真正执行任务。
 pub async fn scheduler_loop(state: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(20));
     loop {
@@ -545,15 +600,18 @@ pub async fn scheduler_loop(state: AppState) {
         };
         let now = Utc::now();
         for job in jobs {
-            if is_due(&job, now) {
-                let st = state.clone();
-                let jid = job.id;
-                tokio::spawn(async move {
-                    if let Err(e) = run_job(&st, jid, "scheduler").await {
-                        tracing::warn!("strm 任务 {jid} 运行失败：{e:?}");
-                    }
-                });
-            }
+            let trigger = match due_kind(&job, now) {
+                Due::Scheduled => "scheduler",
+                Due::Realtime => "realtime",
+                Due::No => continue,
+            };
+            let st = state.clone();
+            let jid = job.id;
+            tokio::spawn(async move {
+                if let Err(e) = run_job(&st, jid, trigger).await {
+                    tracing::warn!("strm 任务 {jid}（{trigger}）运行失败：{e:?}");
+                }
+            });
         }
     }
 }
@@ -587,6 +645,9 @@ async fn scan_remote(
             continue;
         }
         dir_count += 1;
+        if !mock {
+            throttle_cloud().await;
+        }
         let entries = cloud_driver::list_dir(mock, provider, cookie, &dir).await?;
         for entry in entries {
             if entry.is_dir {
@@ -772,24 +833,34 @@ async fn run_job_inner(
     trigger: &str,
 ) -> Result<RunSummary, ApiError> {
     let job = load_job(&state.pool, job_id).await?;
-    let outcome = run_sync(state, &job).await;
-    let (status, message) = match &outcome {
-        Ok(s) => ("ok".to_string(), s.message.clone()),
-        Err(e) => ("error".to_string(), truncate(e.user_message(), 500)),
+    // 手动运行与定时任务：全量刷新直链；实时监测：只重新处理有变化的文件（节省请求、避免触发网盘频控）
+    let refresh_urls = trigger != "realtime";
+    let outcome = run_sync(state, &job, refresh_urls).await;
+    let (status, message, next_fail) = match &outcome {
+        Ok(s) => ("ok".to_string(), s.message.clone(), 0i32),
+        Err(e) => (
+            "error".to_string(),
+            truncate(e.user_message(), 500),
+            job.fail_count.saturating_add(1),
+        ),
     };
     sqlx::query(
-        "UPDATE strm_jobs SET last_run_at = now(), last_status = $1, last_message = $2, updated_at = now() WHERE id = $3",
+        "UPDATE strm_jobs SET last_run_at = now(), last_status = $1, last_message = $2, fail_count = $3, updated_at = now() WHERE id = $4",
     )
     .bind(&status)
     .bind(&message)
+    .bind(next_fail)
     .bind(job_id)
     .execute(&state.pool)
     .await?;
-    let _ = trigger;
     outcome
 }
 
-async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiError> {
+async fn run_sync(
+    state: &AppState,
+    job: &StrmJob,
+    refresh_urls: bool,
+) -> Result<RunSummary, ApiError> {
     let mount: Option<(String, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT provider, remote_root, status, created_by FROM cloud_mounts WHERE id = $1",
     )
@@ -851,6 +922,7 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
     let mut failed = 0i64;
     let mut scraped = 0i64;
     let mut skipped = 0i64;
+    let mut unchanged = 0i64;
     let tmdb_key = state.config.tmdb_api_key.clone();
     let mocked = state.config.cloud_driver_mock;
     let settings = strm_rules::load_settings(&state.pool).await?;
@@ -861,6 +933,46 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
         if effect.ignore {
             skipped += 1;
             continue;
+        }
+        // 实时增量：文件 id / 名称 / 大小 / 直链标识均未变化时直接复用旧记录，
+        // 不再请求直链接口、不重复 TMDB 刮削，大幅减少轮询请求量。
+        if !refresh_urls {
+            if let Some(old) = old_map.get(&f.id) {
+                let unchanged_file = old.remote_name == f.name
+                    && old.file_size == f.size
+                    && old.remote_pickcode == f.pickcode
+                    && !old.target_url.is_empty();
+                if unchanged_file {
+                    unchanged += 1;
+                    let rel = dedupe_rel_path(old.local_rel_path.clone(), &mut used_paths);
+                    let abs = root.join(&rel);
+                    if !abs.exists() {
+                        if let Some(parent) = abs.parent() {
+                            let _ = tokio::fs::create_dir_all(parent).await;
+                        }
+                        if tokio::fs::write(&abs, format!("{}\n", old.target_url))
+                            .await
+                            .is_err()
+                        {
+                            failed += 1;
+                            continue;
+                        }
+                    }
+                    new_rows.push(StrmRecord {
+                        remote_file_id: f.id.clone(),
+                        remote_pickcode: f.pickcode.clone(),
+                        remote_name: f.name.clone(),
+                        local_rel_path: rel,
+                        target_url: old.target_url.clone(),
+                        media_type: old.media_type.clone(),
+                        tmdb_id: old.tmdb_id,
+                        title: old.title.clone(),
+                        year: old.year.clone(),
+                        file_size: f.size,
+                    });
+                    continue;
+                }
+            }
         }
         let mut parsed = parse_media_name(&f.name);
         if let Some(t) = &effect.title_override {
@@ -927,6 +1039,9 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
             etag: f.etag.clone(),
             s3key_flag: f.s3key_flag.clone(),
         };
+        if !mocked {
+            throttle_cloud().await;
+        }
         let url_result = cloud_transfer::play_url_for(
             mocked,
             &provider,
@@ -1086,7 +1201,7 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
     tx.commit().await?;
 
     let message = format!(
-        "扫描 {scanned} 个视频文件（规则忽略 {skipped} 个）：生成/更新 {generated} 个 strm，TMDB 刮削 {scraped} 个，失败 {failed} 个，清理旧 strm {removed} 个"
+        "扫描 {scanned} 个视频文件（规则忽略 {skipped} 个，未变化复用 {unchanged} 个）：生成/更新 {generated} 个 strm，TMDB 刮削 {scraped} 个，失败 {failed} 个，清理旧 strm {removed} 个"
     );
     tracing::info!(job = %job.name, "{message}");
     Ok(RunSummary {
@@ -1097,6 +1212,7 @@ async fn run_sync(state: &AppState, job: &StrmJob) -> Result<RunSummary, ApiErro
         failed,
         scraped,
         skipped,
+        unchanged,
         message,
     })
 }
@@ -1187,7 +1303,10 @@ mod tests {
         assert!(validate_schedule("weekly", 3, 0, 8, 1).is_err());
         assert!(validate_schedule("monthly", 3, 0, 1, 29).is_err());
         assert!(validate_interval(29).is_err());
-        assert!(validate_interval(30).is_ok());
+        assert!(validate_interval(30).is_err());
+        assert!(validate_interval(59).is_err());
+        assert!(validate_interval(60).is_ok());
+        assert!(validate_interval(300).is_ok());
         assert!(validate_interval(86401).is_err());
     }
 
@@ -1329,5 +1448,72 @@ mod tests {
         assert!(files.iter().any(|f| f.id == "f_movie_1" && f.pickcode == "pc_f_movie_1"));
         assert!(files.iter().any(|f| f.name == "三体.S01E01.mp4"));
         assert!(!files.iter().any(|f| f.name == "示例说明.txt"));
+    }
+    fn test_job(realtime: bool, interval: i32, fail_count: i32) -> StrmJob {
+        StrmJob {
+            id: 1,
+            name: "测试".into(),
+            mount_id: 1,
+            local_dir: "测试".into(),
+            scrape_tmdb: false,
+            schedule_mode: "manual".into(),
+            schedule_hour: 3,
+            schedule_minute: 0,
+            schedule_weekday: 1,
+            schedule_day: 1,
+            realtime,
+            realtime_interval_secs: interval,
+            enabled: true,
+            last_run_at: None,
+            last_status: String::new(),
+            last_message: String::new(),
+            created_by: None,
+            fail_count,
+        }
+    }
+
+    #[test]
+    fn realtime_backoff_grows_and_caps() {
+        assert_eq!(realtime_backoff_secs(0), 0);
+        assert_eq!(realtime_backoff_secs(1), 60);
+        assert_eq!(realtime_backoff_secs(2), 120);
+        assert_eq!(realtime_backoff_secs(3), 240);
+        assert_eq!(realtime_backoff_secs(20), 3600);
+    }
+
+    #[test]
+    fn due_kind_throttles_realtime_and_backs_off() {
+        let now = Utc::now();
+        let mut job = test_job(false, 300, 0);
+        assert_eq!(due_kind(&job, now), Due::No);
+        job.realtime = true;
+        // 首次（从未运行）立即增量运行
+        assert_eq!(due_kind(&job, now), Due::Realtime);
+        // 未到间隔不触发
+        job.last_run_at = Some(now - ChronoDuration::seconds(59));
+        assert_eq!(due_kind(&job, now), Due::No);
+        job.last_run_at = Some(now - ChronoDuration::seconds(299));
+        assert_eq!(due_kind(&job, now), Due::No);
+        job.last_run_at = Some(now - ChronoDuration::seconds(300));
+        assert_eq!(due_kind(&job, now), Due::Realtime);
+        // 连续失败后退避：300 + 60 = 360 秒
+        job.fail_count = 1;
+        job.last_run_at = Some(now - ChronoDuration::seconds(359));
+        assert_eq!(due_kind(&job, now), Due::No);
+        job.last_run_at = Some(now - ChronoDuration::seconds(360));
+        assert_eq!(due_kind(&job, now), Due::Realtime);
+        // 停用后不触发
+        job.enabled = false;
+        assert_eq!(due_kind(&job, now), Due::No);
+
+        // 定时优先于实时：到点返回 Scheduled（全量刷新直链）
+        let mut daily = test_job(true, 300, 0);
+        daily.schedule_mode = "daily".into();
+        daily.schedule_hour = 3;
+        daily.schedule_minute = 0;
+        daily.last_run_at = Some(now - ChronoDuration::days(3));
+        assert_eq!(due_kind(&daily, now), Due::Scheduled);
+        daily.last_run_at = Some(now);
+        assert_eq!(due_kind(&daily, now), Due::No);
     }
 }

@@ -267,7 +267,7 @@ pub fn StrmPage() -> impl IntoView {
             <header class="page-head">
                 <div>
                     <h2>"STRM 同步"</h2>
-                    <p class="muted">"把网盘挂载目录中的视频生成到本地 STRM 媒体库（.strm 内容为播放直链）。「同步任务」管理定时/实时监测、生成与核对删旧；「刮削规则」按文件名忽略、改名、指定 TMDB 或强制类型；「命名与模板」设置刮削目录/文件命名模板、语言、是否写 nfo 与海报。每次同步以最新扫描为准，自动删除不再存在的旧 .strm 与空目录。"</p>
+                    <p class="muted">"把网盘挂载目录中的视频生成到本地 STRM 媒体库（.strm 内容为播放直链）。「同步任务」管理定时/实时监测、生成与核对删旧；「刮削规则」按文件名忽略、改名、指定 TMDB 或强制类型；「命名与模板」设置刮削目录/文件命名模板、语言、是否写 nfo 与海报。每次同步以最新扫描为准，自动删除不再存在的旧 .strm 与空目录。实时监测只做增量比对（未变化的文件不重新请求直链与刮削），网盘请求内置 500ms 间隔限速，连续失败会自动退避，避免触发 115 / 123 频控。"</p>
                 </div>
                 <div class="head-actions">
                     <button type="button" class=move || tab_class("jobs") on:click=move |_| set_tab.set("jobs".to_string())>"同步任务"</button>
@@ -361,8 +361,8 @@ pub fn StrmPage() -> impl IntoView {
                                     </select>
                                 </label>
                                 <label class="field">
-                                    <span>"实时监测间隔（秒，30-86400）"</span>
-                                    <input type="number" min="30" max="86400" prop:value=move || f_interval.get() on:input=move |ev| set_f_interval.set(event_target_value(&ev))/>
+                                    <span>"实时监测间隔（秒，60-86400，建议 300 以上）"</span>
+                                    <input type="number" min="60" max="86400" title="60-86400 秒，建议 300 秒以上" prop:value=move || f_interval.get() on:input=move |ev| set_f_interval.set(event_target_value(&ev))/>
                                 </label>
                                 <label class="field">
                                     <span>"启用任务"</span>

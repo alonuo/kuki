@@ -194,6 +194,8 @@ pub struct StrmRunResp {
     pub scraped: i64,
     #[serde(default)]
     pub skipped: i64,
+    #[serde(default)]
+    pub unchanged: i64,
     pub message: String,
 }
 
