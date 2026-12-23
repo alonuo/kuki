@@ -196,7 +196,6 @@ pub async fn csrf_guard(req: Request, next: Next) -> Response {
 /// 客户端伪造的同名头会被覆盖，避免通过伪造 IP 绕过登录限流或污染审计日志。
 pub async fn client_ip_guard(
     State(state): State<AppState>,
-    connect_info: Option<ConnectInfo<SocketAddr>>,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -210,7 +209,9 @@ pub async fn client_ip_guard(
     } else {
         None
     };
-    let peer = connect_info
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0.ip().to_string())
         .filter(|s| !s.is_empty());
     match forwarded.or(peer) {
