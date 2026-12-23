@@ -821,7 +821,7 @@ expect_eq "$(echo "$conn3" | jq -r '.saved == null')" "true" "saved custom conne
 # 14j. 播放器对接：Emby（EMBY_MOCK=true 演示响应）+ Infuse/SenPlayer/Hills 模板 + 签名播放链接（免登录 302 直链）
 p=$(api "$ALICE_JAR" GET /api/players)
 expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="emby")] | length')" "1" "players list includes emby"
-expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="infuse")][0].deep_link_template | startswith("infuse://")]')" "true" "infuse default deep link template"
+expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="infuse")][0].deep_link_template | startswith("infuse://")')" "true" "infuse default deep link template"
 expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="senplayer")] | length')" "1" "players list includes senplayer"
 expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="hills")] | length')" "1" "players list includes hills"
 expect_eq "$(echo "$p" | jq -r '[.[] | select(.provider=="generic")] | length')" "1" "players list includes generic"
@@ -870,9 +870,9 @@ plink=$(post_json "$ALICE_JAR" POST /api/play/links "{\"media_id\":$PM_ID,\"ttl_
 expect_eq "$(echo "$plink" | jq -r .ok)" "true" "alice creates signed play link"
 expect_eq "$(echo "$plink" | jq -r '.url | contains("/api/play/")')" "true" "signed play link points to panel play endpoint"
 expect_eq "$(echo "$plink" | jq -r .expires_in)" "600" "signed play link honours ttl"
-expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="infuse")][0].deep_link | startswith("infuse://x-callback-url/play?url=")]')" "true" "infuse deep link generated"
-expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="senplayer")][0].deep_link | startswith("senplayer://play?url=")]')" "true" "senplayer deep link generated from custom template"
-expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="hills")][0].deep_link | startswith("hills://play?url=")]')" "true" "hills deep link generated from custom template"
+expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="infuse")][0].deep_link | startswith("infuse://x-callback-url/play?url=")')" "true" "infuse deep link generated"
+expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="senplayer")][0].deep_link | startswith("senplayer://play?url=")')" "true" "senplayer deep link generated from custom template"
+expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="hills")][0].deep_link | startswith("hills://play?url=")')" "true" "hills deep link generated from custom template"
 expect_eq "$(echo "$plink" | jq -r '[.players[] | select(.provider=="emby")][0].base_url')" "http://emby.local:8096" "emby server url exposed to users"
 PLAY_TOKEN=$(echo "$plink" | jq -r .token)
 # 外部播放器免登录访问签名链接 → 302 跳转到网盘直链（mock 驱动）
