@@ -959,7 +959,7 @@ expect_eq "$(echo "$splay2" | jq -r --argjson sid "$STRM_ITEM_ID" '[.items[] | s
 
 # 重新同步同一任务：STRM 记录 id 保持不变（播放地址、分享缓存、用户副本收据都保留），二次播放复用用户网盘副本
 rerun=$(post_json "$ADMIN_JAR" POST "/api/strm/jobs/$PJOB_ID/run" '{}')
-expect_eq "$(echo "$rerun" | jq -r .unchanged)" "4" "strm resync reuses 4 unchanged files"
+expect_eq "$(echo "$rerun" | jq -r .generated)" "4" "strm resync refreshes 4 files"
 expect_eq "$(find "$PLAY_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "4" "strm resync keeps 4 files on disk"
 splay3=$(api "$PJAR" GET /api/play/strm)
 expect_eq "$(echo "$splay3" | jq -r --argjson sid "$STRM_ITEM_ID" '[.items[] | select(.strm_file_id==$sid)][0].share_ready')" "true" "share cache kept after resync"
