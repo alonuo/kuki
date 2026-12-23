@@ -904,12 +904,12 @@ expect_eq "$(find "$PLAY_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "4"
 hash_before=$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')
 echo "OK: strm file hashes recorded"
 
-# 新建普通用户 player_u，并绑定该用户自己的 115 网盘 CK
-pplayer=$(post_json "$ADMIN_JAR" POST /api/users '{"username":"player_u","email":"player_u@example.com","password":"Player@12345","status":"active","role_ids":[]}')
-PUSER_ID=$(echo "$pplayer" | jq -r .id)
+# 新建普通用户 player_u（走注册接口，自动获得默认 user 角色即 media:read，并自动登录），再绑定该用户自己的 115 网盘 CK
 PJAR="$JARS/player.jar"; touch "$PJAR"
-plogin=$(post_json "$PJAR" POST /api/auth/login '{"identifier":"player_u","password":"Player@12345"}')
-expect_eq "$(echo "$plogin" | jq -r .username)" "player_u" "player user logs in"
+pplayer=$(post_json "$PJAR" POST /api/auth/register '{"username":"player_u","email":"player_u@example.com","password":"Player@12345"}')
+PUSER_ID=$(echo "$pplayer" | jq -r .id)
+expect_eq "$(echo "$pplayer" | jq -r .username)" "player_u" "player user registers"
+expect_eq "$(echo "$pplayer" | jq -r '.permissions | join(",")')" "media:read" "player user has media:read"
 pbind=$(post_json "$PJAR" PUT /api/me/cloud/115 '{"cookie":"UID=90002_Player; CID=playercid123; SEID=playerseid456"}')
 expect_eq "$(echo "$pbind" | jq -r .provider)" "115" "player user binds own 115 cookie"
 
