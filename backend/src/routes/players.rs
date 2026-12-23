@@ -544,6 +544,24 @@ fn redirect_response(url: &str) -> Result<Response, ApiError> {
     Ok(resp)
 }
 
+/// 转存时若碰到「分享尚未生效」，每次重试间隔与最多尝试次数（合计等待约 6 秒）
+const SHARE_WAIT_ATTEMPTS: u32 = 4;
+const SHARE_WAIT_MS: u64 = 1500;
+
+/// 返回 503 + Retry-After 的 JSON 响应（播放器会自动稍后重试，不把未生效的分享判死）。
+fn retry_later_response(retry_after_secs: i64, message: &str) -> Response {
+    let secs = retry_after_secs.clamp(1, 3600);
+    let mut resp = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "error": message, "retry_after": secs })),
+    )
+        .into_response();
+    if let Ok(v) = HeaderValue::from_str(&secs.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, v);
+    }
+    resp
+}
+
 // ============================ 用户 STRM 播放地址（通过用户网盘 302 播放） ============================
 
 async fn list_strm_items(
@@ -568,8 +586,12 @@ async fn list_strm_items(
         Option<String>,
         String,
         Option<String>,
+        String,
+        String,
+        String,
     )> = sqlx::query_as(
-        "SELECT f.id, f.job_id, j.name, m.provider, f.title, f.remote_name, f.local_rel_path, f.media_id, mr.title, f.share_url, r.status \
+        "SELECT f.id, f.job_id, j.name, m.provider, f.title, f.remote_name, f.local_rel_path, f.media_id, mr.title, \
+                f.share_url, r.status, f.share_state, f.share_error, f.share_mode \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
          JOIN cloud_mounts m ON m.id = j.mount_id \
@@ -595,6 +617,9 @@ async fn list_strm_items(
                 media_title,
                 share_url,
                 receipt_status,
+                share_state,
+                share_error,
+                share_mode,
             )| playback::StrmPlayItem {
                 strm_file_id: id,
                 job_id,
@@ -607,7 +632,10 @@ async fn list_strm_items(
                 media_title,
                 playback_url: format!("{base}{id}"),
                 matched: media_id.is_some(),
-                share_ready: !share_url.trim().is_empty(),
+                share_ready: !share_url.trim().is_empty() && share_state == "ready",
+                share_state,
+                share_error,
+                share_mode,
                 receipt_status,
             },
         )
@@ -694,6 +722,18 @@ pub async fn list_play_records(
 /// 3. 若该记录尚未缓存分享链接：用“挂载所属管理员”的 CK 为管理员网盘里的源文件自动创建分享，并把结果缓存到数据库
 /// 4. 用该用户自己的 CK：已有未清理副本则复用，否则把分享转存（接收）到用户自己的网盘并记录副本收据
 /// 5. 用用户自己的 CK 换取最新直链 → 302 跳转；成功/失败都写入 play_records
+/// 公开的 STRM 播放跳转（免登录，凭用户播放密钥）—— 直接按本地挂载 / STRM 记录分享：
+/// 1. 校验用户播放密钥（用户存在且未禁用）
+/// 2. 读取本地 STRM 记录（含挂载所属管理员、网盘类型与分享状态机字段；只读数据库，绝不修改磁盘上的 .strm 文件）
+/// 3. share_mode=direct（极端降级）：用挂载所属管理员的 CK 直接换取管理员网盘源文件直链 302，
+///    不创建分享、不在用户网盘产生数据（流量走管理员网盘账号）
+/// 4. share_mode=share（默认）：
+///    - share_state=ready：直接复用已缓存的分享链接（刮削/同步时已预热，不重复创建）
+///    - pending / failed 且仍在冷却期：返回 503 + Retry-After，播放器稍后自动重试
+///    - 否则：用挂载所属管理员的 CK 为源文件自动创建分享并缓存；连续失败 3 次自动降级为 direct
+/// 5. 用用户自己的 CK：已有未清理副本则复用，否则转存该分享到用户自己的网盘
+///    （遇到「分享尚未生效」最多等待约 6 秒重试；仍不可用返回 503 + Retry-After 并标记 pending）
+/// 6. 用用户自己的 CK 换取网盘最新直链 → 302 跳转；成功/失败都写入 play_records
 pub async fn public_strm_play(
     State(state): State<AppState>,
     Path((play_key, strm_file_id)): Path<(String, i64)>,
@@ -742,10 +782,166 @@ pub async fn public_strm_play(
         src.title.clone()
     };
 
-    // 1) 分享链接：优先用已缓存的；没有则由面板用挂载所属管理员的 CK 为管理员网盘里的源文件自动创建
-    let (share_url, access_code) = if !src.share_url.trim().is_empty() {
+    // 极端降级：管理员源盘直出 302（该条目无法创建分享，或管理员手工设为直出）
+    if src.share_mode == "direct" {
+        let Some(owner_id) = src.mount_owner else {
+            playback::record_play(
+                &state.pool,
+                user_id,
+                &username,
+                None,
+                Some(strm_file_id),
+                &title,
+                &src.provider,
+                &client,
+                "failed",
+                "STRM 挂载未记录所属管理员账号，无法源盘直出",
+                &ip,
+                &user_agent,
+            )
+            .await;
+            return Err(ApiError::bad_request(
+                "该 STRM 挂载未记录所属管理员账号，无法源盘直出",
+            ));
+        };
+        let owner_cookie: Option<(String,)> = sqlx::query_as(
+            "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
+        )
+        .bind(owner_id)
+        .bind(&src.provider)
+        .fetch_optional(&state.pool)
+        .await?;
+        let Some((owner_ct,)) = owner_cookie else {
+            playback::record_play(
+                &state.pool,
+                user_id,
+                &username,
+                None,
+                Some(strm_file_id),
+                &title,
+                &src.provider,
+                &client,
+                "failed",
+                "挂载所属管理员未绑定对应网盘 CK，无法源盘直出",
+                &ip,
+                &user_agent,
+            )
+            .await;
+            return Err(ApiError::bad_request(format!(
+                "挂载所属管理员尚未绑定 {} 网盘 CK，无法源盘直出",
+                src.provider
+            )));
+        };
+        let owner_plain = cloud::decrypt_cookie(&state.config.ck_secret, &owner_ct)?;
+        let info = match cloud_transfer::play_url(
+            state.config.cloud_driver_mock,
+            &src.provider,
+            &owner_plain,
+            &src.remote_file_id,
+            &src.remote_pickcode,
+        )
+        .await
+        {
+            Ok(i) => i,
+            Err(e) => {
+                playback::record_play(
+                    &state.pool,
+                    user_id,
+                    &username,
+                    None,
+                    Some(strm_file_id),
+                    &title,
+                    &src.provider,
+                    &client,
+                    "failed",
+                    &format!("源盘直出获取直链失败：{}", e.user_message()),
+                    &ip,
+                    &user_agent,
+                )
+                .await;
+                return Err(e);
+            }
+        };
+        playback::record_play(
+            &state.pool,
+            user_id,
+            &username,
+            None,
+            Some(strm_file_id),
+            &title,
+            &src.provider,
+            &client,
+            "played",
+            "管理员源盘直出（该条目无法创建分享或已设为直出；流量走管理员网盘账号，不在用户网盘产生数据）",
+            &ip,
+            &user_agent,
+        )
+        .await;
+        return redirect_response(&info.url);
+    }
+
+    // 1) 分享状态机：ready 直接复用缓存；pending/failed 冷却期内返回 503+Retry-After；否则创建分享
+    let now = Utc::now();
+    let retry_in = |t: Option<chrono::DateTime<chrono::Utc>>| -> i64 {
+        t.map(|t| (t - now).num_seconds().max(0)).unwrap_or(0)
+    };
+    let share_cache_usable = !src.share_url.trim().is_empty() && src.share_state != "failed";
+    let (share_url, access_code) = if share_cache_usable {
+        let wait = if src.share_state == "pending" {
+            retry_in(src.share_next_retry_at)
+        } else {
+            0
+        };
+        if wait > 0 {
+            playback::record_play(
+                &state.pool,
+                user_id,
+                &username,
+                None,
+                Some(strm_file_id),
+                &title,
+                &src.provider,
+                &client,
+                "failed",
+                "分享链接仍在生效中，稍后自动重试",
+                &ip,
+                &user_agent,
+            )
+            .await;
+            return Ok(retry_later_response(
+                wait,
+                "网盘分享链接仍在生效中，请稍后重试（播放器会自动重试）",
+            ));
+        }
         (src.share_url.clone(), src.access_code.clone())
     } else {
+        let wait = if src.share_state == "failed" {
+            retry_in(src.share_next_retry_at)
+        } else {
+            0
+        };
+        if wait > 0 {
+            playback::record_play(
+                &state.pool,
+                user_id,
+                &username,
+                None,
+                Some(strm_file_id),
+                &title,
+                &src.provider,
+                &client,
+                "failed",
+                "分享创建失败冷却中，稍后自动重试",
+                &ip,
+                &user_agent,
+            )
+            .await;
+            return Ok(retry_later_response(
+                wait,
+                "网盘分享链接创建失败，稍后自动重试（播放器会自动重试）",
+            ));
+        }
+        // 创建分享：用挂载所属管理员的 CK；已就绪的分享不会走到这里（不重复创建）
         let Some(owner_id) = src.mount_owner else {
             playback::record_play(
                 &state.pool,
@@ -795,7 +991,8 @@ pub async fn public_strm_play(
             )));
         };
         let owner_plain = cloud::decrypt_cookie(&state.config.ck_secret, &owner_ct)?;
-        let share = match cloud_transfer::create_share(
+        let attempts = src.share_attempts + 1;
+        match cloud_transfer::create_share(
             state.config.cloud_driver_mock,
             &src.provider,
             &owner_plain,
@@ -805,8 +1002,29 @@ pub async fn public_strm_play(
         )
         .await
         {
-            Ok(s) => s,
+            Ok(share) => {
+                playback::mark_share_ready(
+                    &state.pool,
+                    strm_file_id,
+                    &share.share_url,
+                    &share.access_code,
+                )
+                .await?;
+                (share.share_url, share.access_code)
+            }
             Err(e) => {
+                let msg = e.user_message().to_string();
+                let fallback_direct = attempts >= 3;
+                let backoff = playback::share_backoff_secs(attempts);
+                let _ = playback::mark_share_failed(
+                    &state.pool,
+                    strm_file_id,
+                    &msg,
+                    attempts,
+                    backoff,
+                    fallback_direct,
+                )
+                .await;
                 playback::record_play(
                     &state.pool,
                     user_id,
@@ -817,24 +1035,20 @@ pub async fn public_strm_play(
                     &src.provider,
                     &client,
                     "failed",
-                    &format!("自动创建分享失败：{}", e.user_message()),
+                    &format!("自动创建分享失败：{msg}"),
                     &ip,
                     &user_agent,
                 )
                 .await;
+                if fallback_direct {
+                    return Ok(retry_later_response(
+                        5,
+                        "多次自动创建分享失败，已降级为管理员源盘直出，请重试播放",
+                    ));
+                }
                 return Err(e);
             }
-        };
-        // 仅把自动生成的分享链接缓存进数据库（不改动磁盘上的 .strm 文件，也不改动管理员网盘文件）
-        let _ = sqlx::query(
-            "UPDATE strm_files SET share_url = $1, access_code = $2, share_at = now() WHERE id = $3",
-        )
-        .bind(&share.share_url)
-        .bind(&share.access_code)
-        .bind(strm_file_id)
-        .execute(&state.pool)
-        .await;
-        (share.share_url, share.access_code)
+        }
     };
 
     // 2) 用户自己的网盘 CK（播放、转存、清理都只用用户自己的 CK，不触碰管理员网盘）
@@ -868,22 +1082,47 @@ pub async fn public_strm_play(
     };
     let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
 
-    // 3) 复用用户自己网盘里未清理的副本；没有则用用户自己的 CK 把分享转存到用户网盘
+    // 3) 复用用户自己网盘里未清理的副本；没有则用用户自己的 CK 转存分享（分享尚未生效时短等待重试）
     let receipt = playback::find_strm_receipt(&state.pool, user_id, strm_file_id).await?;
     let (remote_file_id, remote_pickcode, transfer_note) = match receipt {
-        Some((st, fid, pc)) if st != "cleaned" && !fid.is_empty() => (fid, pc, "复用已有网盘副本"),
+        Some((st, fid, pc)) if st != "cleaned" && !fid.is_empty() => {
+            (fid, pc, "复用已有网盘副本".to_string())
+        }
         _ => {
-            let result = match cloud_transfer::transfer_share(
-                state.config.cloud_driver_mock,
-                &src.provider,
-                &plain_cookie,
-                &share_url,
-                &access_code,
-            )
-            .await
-            {
-                Ok(r) => r,
-                Err(e) => {
+            let mut last_err: Option<ApiError> = None;
+            let mut transferred = None;
+            for attempt in 0..SHARE_WAIT_ATTEMPTS {
+                match cloud_transfer::transfer_share(
+                    state.config.cloud_driver_mock,
+                    &src.provider,
+                    &plain_cookie,
+                    &share_url,
+                    &access_code,
+                )
+                .await
+                {
+                    Ok(r) => {
+                        transferred = Some(r);
+                        break;
+                    }
+                    Err(e) => {
+                        let pending = cloud_transfer::is_share_pending_error(e.user_message());
+                        last_err = Some(e);
+                        if !pending || attempt + 1 >= SHARE_WAIT_ATTEMPTS {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(SHARE_WAIT_MS)).await;
+                    }
+                }
+            }
+            let Some(result) = transferred else {
+                let e = last_err
+                    .unwrap_or_else(|| ApiError::BadGateway("自动转存失败".to_string()));
+                let msg = e.user_message().to_string();
+                if cloud_transfer::is_share_pending_error(&msg) {
+                    let wait = 20i64;
+                    let _ =
+                        playback::mark_share_pending(&state.pool, strm_file_id, &msg, wait).await;
                     playback::record_play(
                         &state.pool,
                         user_id,
@@ -894,13 +1133,32 @@ pub async fn public_strm_play(
                         &src.provider,
                         &client,
                         "failed",
-                        &format!("自动转存失败：{}", e.user_message()),
+                        &format!("分享链接尚未生效：{msg}"),
                         &ip,
                         &user_agent,
                     )
                     .await;
-                    return Err(e);
+                    return Ok(retry_later_response(
+                        wait,
+                        "网盘分享链接尚未生效，请稍后重试（播放器会自动重试）",
+                    ));
                 }
+                playback::record_play(
+                    &state.pool,
+                    user_id,
+                    &username,
+                    None,
+                    Some(strm_file_id),
+                    &title,
+                    &src.provider,
+                    &client,
+                    "failed",
+                    &format!("自动转存失败：{msg}"),
+                    &ip,
+                    &user_agent,
+                )
+                .await;
+                return Err(e);
             };
             playback::upsert_strm_receipt(
                 &state.pool,
@@ -915,10 +1173,14 @@ pub async fn public_strm_play(
             (
                 result.remote_file_id,
                 result.remote_pickcode,
-                "已用用户网盘自动转存分享链接",
+                "已用用户网盘自动转存分享链接".to_string(),
             )
         }
     };
+    // 转存成功说明分享已生效：若此前处于 pending，恢复为 ready
+    if src.share_state == "pending" {
+        let _ = playback::mark_share_ready(&state.pool, strm_file_id, &share_url, &access_code).await;
+    }
 
     // 4) 用用户自己的 CK 换取最新直链 → 302
     let info = match cloud_transfer::play_url(
@@ -1058,4 +1320,89 @@ pub async fn strm_cleanup(
         "provider": src.provider,
         "admin_source_untouched": true
     })))
+}
+
+// ============================ 分享预热 / 分享方式管理（管理员） ============================
+
+/// 手动预热某个 STRM 同步任务的分享链接（仅 strm:manage）。刮削 / 同步完成时也会自动预热；
+/// 已就绪（已有分享缓存）的记录不会重复创建分享。
+pub async fn prewarm_strm_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(job_id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    let job = crate::strm::load_job(&state.pool, job_id).await?;
+    let (prewarmed, failed) = playback::prewarm_job_shares(
+        &state.pool,
+        &state.config.ck_secret,
+        state.config.cloud_driver_mock,
+        job_id,
+        200,
+    )
+    .await;
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.prewarm_share",
+        "strm_job",
+        &job_id.to_string(),
+        &format!(
+            "预热 STRM 同步「{}」的分享链接：新生成 {prewarmed}，失败 {failed}（已就绪的不重复创建）",
+            job.name
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(
+        json!({ "ok": true, "prewarmed": prewarmed, "failed": failed }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct ShareModeReq {
+    mode: String,
+}
+
+/// 管理员切换某条 STRM 的分享方式：share（自动创建分享，默认）/ direct（管理员源盘直出，极端降级）。
+pub async fn set_strm_share_mode(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(strm_file_id): Path<i64>,
+    Json(body): Json<ShareModeReq>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+    let mode = body.mode.trim().to_ascii_lowercase();
+    if mode != "share" && mode != "direct" {
+        return Err(ApiError::bad_request(
+            "mode 只能是 share（自动分享）或 direct（管理员源盘直出）",
+        ));
+    }
+    if playback::load_strm_source(&state.pool, strm_file_id)
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found("STRM 记录不存在"));
+    }
+    playback::set_share_mode(&state.pool, strm_file_id, &mode).await?;
+    let label = if mode == "direct" {
+        "管理员源盘直出"
+    } else {
+        "自动创建分享"
+    };
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.share_mode",
+        "strm",
+        &strm_file_id.to_string(),
+        &format!("切换 STRM 分享方式为：{label}"),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "share_mode": mode })))
 }

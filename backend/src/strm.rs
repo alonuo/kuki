@@ -1230,6 +1230,20 @@ async fn run_sync(
     }
     tx.commit().await?;
 
+    // 刮削 / 同步完成后预热分享：为新出现或尚未就绪的 STRM 记录自动创建分享链接；
+    // 已就绪（已有可用的分享缓存）的记录不会重复创建；新旧资源替换时旧记录已在上方删除、新记录按新资源分享。
+    let (prewarmed, prewarm_failed) = crate::playback::prewarm_job_shares(
+        &state.pool,
+        &state.config.ck_secret,
+        state.config.cloud_driver_mock,
+        job.id,
+        20,
+    )
+    .await;
+    if prewarmed > 0 || prewarm_failed > 0 {
+        tracing::info!(job = %job.name, prewarmed, prewarm_failed, "STRM 分享预热完成");
+    }
+
     let message = format!(
         "扫描 {scanned} 个视频文件（规则忽略 {skipped} 个，未变化复用 {unchanged} 个）：生成/更新 {generated} 个 strm，TMDB 刮削 {scraped} 个，失败 {failed} 个，清理旧 strm {removed} 个"
     );

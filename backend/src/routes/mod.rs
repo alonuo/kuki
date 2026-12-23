@@ -147,6 +147,11 @@ pub fn api_router() -> Router<AppState> {
             "/play/strm/{strm_file_id}/cleanup",
             post(players::strm_cleanup),
         )
+        .route("/strm/jobs/{id}/prewarm", post(players::prewarm_strm_job))
+        .route(
+            "/strm/files/{strm_file_id}/share-mode",
+            put(players::set_strm_share_mode),
+        )
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route("/db/connection", get(db::get_connection))
         .route("/db/connection/test", post(db::test_connection))

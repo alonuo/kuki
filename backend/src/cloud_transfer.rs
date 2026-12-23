@@ -128,6 +128,14 @@ pub fn extract_share_code(share_url: &str) -> Result<String, ApiError> {
     Ok(code.to_string())
 }
 
+/// 判断网盘返回的错误是否属于「分享链接尚未生效 / 暂时不可用」：这类错误可以等待后沿用同一分享链接重试，
+/// 不应立即把分享缓存判死。
+pub fn is_share_pending_error(message: &str) -> bool {
+    ["分享内容为空", "分享不可用", "分享已失效", "分享不存在", "分享已取消", "提取码错误", "分享已过期"]
+        .iter()
+        .any(|key| message.contains(key))
+}
+
 // ============================ 对外入口 ============================
 
 /// 转存资源分享链接到当前用户自己的网盘。

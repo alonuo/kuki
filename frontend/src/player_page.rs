@@ -475,10 +475,15 @@ fn StrmPlaySection() -> impl IntoView {
                     let url = it.playback_url.clone();
                     let href = it.playback_url.clone();
                     let id = it.strm_file_id;
-                    let (share_text, share_cls) = if it.share_ready {
-                        ("已生成并缓存", "badge badge-ok")
+                    let (share_text, share_cls) = if it.share_mode == "direct" {
+                        ("管理员源盘直出（降级）", "badge badge-off")
                     } else {
-                        ("首次播放自动生成", "badge badge-off")
+                        match it.share_state.as_str() {
+                            "ready" => ("已生成并缓存", "badge badge-ok"),
+                            "pending" => ("分享生效中，将自动重试", "badge badge-off"),
+                            "failed" => ("分享失败，将自动重试/降级", "badge badge-off"),
+                            _ => ("未生成（播放时自动创建）", "badge badge-off"),
+                        }
                     };
                     let (receipt_text, receipt_cls) = match it.receipt_status.as_deref() {
                         Some("received") => ("已转存到我的网盘", "badge badge-ok"),

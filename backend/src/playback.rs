@@ -46,6 +46,12 @@ pub struct StrmPlayItem {
     pub matched: bool,
     /// 是否已缓存自动生成的分享链接（分享源就绪）
     pub share_ready: bool,
+    /// 分享状态：none / pending / ready / failed
+    pub share_state: String,
+    /// 分享创建失败原因（空串表示无错误）
+    pub share_error: String,
+    /// 分享方式：share=自动分享（默认）/ direct=管理员源盘直出（极端降级）
+    pub share_mode: String,
     /// 当前用户在该 STRM 上的网盘副本状态（received / watched / cleaned；未转存为 null）
     pub receipt_status: Option<String>,
 }
@@ -222,6 +228,13 @@ pub struct StrmSource {
     pub provider: String,
     /// 挂载所属管理员（自动创建分享时使用其网盘 CK）
     pub mount_owner: Option<i64>,
+    /// 分享状态：none / pending / ready / failed
+    pub share_state: String,
+    pub share_error: String,
+    pub share_attempts: i32,
+    pub share_next_retry_at: Option<DateTime<Utc>>,
+    /// 分享方式：share=自动创建分享（默认），direct=管理员源盘直出（极端降级）
+    pub share_mode: String,
 }
 
 pub async fn load_strm_source(
@@ -237,8 +250,14 @@ pub async fn load_strm_source(
         String,
         String,
         Option<i64>,
+        String,
+        String,
+        i32,
+        Option<DateTime<Utc>>,
+        String,
     )> = sqlx::query_as(
-        "SELECT f.title, f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, m.created_by \
+        "SELECT f.title, f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, m.created_by, \
+                f.share_state, f.share_error, f.share_attempts, f.share_next_retry_at, f.share_mode \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
          JOIN cloud_mounts m ON m.id = j.mount_id \
@@ -257,6 +276,11 @@ pub async fn load_strm_source(
             access_code,
             provider,
             mount_owner,
+            share_state,
+            share_error,
+            share_attempts,
+            share_next_retry_at,
+            share_mode,
         )| StrmSource {
             title,
             remote_name,
@@ -266,6 +290,11 @@ pub async fn load_strm_source(
             access_code,
             provider,
             mount_owner,
+            share_state,
+            share_error,
+            share_attempts,
+            share_next_retry_at,
+            share_mode,
         },
     ))
 }
@@ -348,6 +377,214 @@ pub async fn mark_strm_receipt_status(
         _ => return Ok(false),
     };
     Ok(res.rows_affected() > 0)
+}
+
+/// 分享创建失败后的冷却秒数（递进退避，避免频繁打网盘接口触发风控）。
+pub fn share_backoff_secs(attempts: i32) -> i64 {
+    match attempts {
+        1 => 15,
+        2 => 30,
+        3 => 60,
+        _ => 300,
+    }
+}
+
+/// 标记分享已就绪并写入缓存（只写数据库，不改动磁盘上的 .strm 文件）。
+pub async fn mark_share_ready(
+    pool: &PgPool,
+    strm_file_id: i64,
+    share_url: &str,
+    access_code: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE strm_files SET share_url = $1, access_code = $2, share_state = 'ready', share_error = '', \
+         share_attempts = 0, share_next_retry_at = NULL, share_at = now(), share_checked_at = now() WHERE id = $3",
+    )
+    .bind(share_url)
+    .bind(access_code)
+    .bind(strm_file_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 标记分享创建失败：记录原因与重试冷却时间；连续失败达到阈值（3 次）或 `fallback_direct` 时降级为管理员源盘直出。
+pub async fn mark_share_failed(
+    pool: &PgPool,
+    strm_file_id: i64,
+    error: &str,
+    attempts: i32,
+    retry_after_secs: i64,
+    fallback_direct: bool,
+) -> Result<(), ApiError> {
+    let error_short: String = error.chars().take(500).collect();
+    sqlx::query(
+        "UPDATE strm_files SET share_state = 'failed', share_error = $1, share_attempts = $2, share_checked_at = now(), \
+         share_next_retry_at = CASE WHEN $3 > 0 THEN now() + make_interval(secs => $3::double precision) ELSE NULL END, \
+         share_mode = CASE WHEN $4 THEN 'direct' ELSE share_mode END \
+         WHERE id = $5",
+    )
+    .bind(error_short)
+    .bind(attempts)
+    .bind(retry_after_secs)
+    .bind(fallback_direct)
+    .bind(strm_file_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 标记分享已创建但尚未生效：保留缓存链接，冷却后沿用同一分享重试；
+/// 多次（5 次）仍不可用则清空缓存并标为 failed，让后续重建分享。
+pub async fn mark_share_pending(
+    pool: &PgPool,
+    strm_file_id: i64,
+    error: &str,
+    retry_after_secs: i64,
+) -> Result<(), ApiError> {
+    let error_short: String = error.chars().take(500).collect();
+    sqlx::query(
+        "UPDATE strm_files SET \
+         share_state = CASE WHEN share_attempts + 1 >= 5 THEN 'failed' ELSE 'pending' END, \
+         share_url = CASE WHEN share_attempts + 1 >= 5 THEN '' ELSE share_url END, \
+         access_code = CASE WHEN share_attempts + 1 >= 5 THEN '' ELSE access_code END, \
+         share_error = $1, share_attempts = share_attempts + 1, share_checked_at = now(), \
+         share_next_retry_at = now() + make_interval(secs => $2::double precision) \
+         WHERE id = $3",
+    )
+    .bind(error_short)
+    .bind(retry_after_secs)
+    .bind(strm_file_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 管理员切换某条 STRM 的分享方式：share（自动分享，默认）/ direct（管理员源盘直出，极端降级）。
+pub async fn set_share_mode(
+    pool: &PgPool,
+    strm_file_id: i64,
+    mode: &str,
+) -> Result<bool, ApiError> {
+    let res = if mode == "direct" {
+        sqlx::query(
+            "UPDATE strm_files SET share_mode = 'direct', share_checked_at = now() WHERE id = $1",
+        )
+        .bind(strm_file_id)
+        .execute(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE strm_files SET share_mode = 'share', \
+             share_state = CASE WHEN share_url <> '' THEN 'ready' ELSE 'none' END, \
+             share_error = '', share_attempts = 0, share_next_retry_at = NULL, share_checked_at = now() WHERE id = $1",
+        )
+        .bind(strm_file_id)
+        .execute(pool)
+        .await?
+    };
+    Ok(res.rows_affected() > 0)
+}
+
+/// 预热某个同步任务的分享链接（刮削 / 同步完成后调用，也可由管理员手动触发）：
+/// 只为「自动分享模式 + 尚无可用分享缓存 + 不在冷却期」的记录创建分享，已就绪的记录不会重复创建。
+/// 返回 (成功数, 失败数)。
+pub async fn prewarm_job_shares(
+    pool: &PgPool,
+    ck_secret: &str,
+    mock: bool,
+    job_id: i64,
+    limit: i64,
+) -> (i64, i64) {
+    let rows: Vec<(i64, String, String, String, String, Option<i64>, i32)> = match sqlx::query_as(
+        "SELECT f.id, f.remote_name, f.remote_file_id, f.remote_pickcode, m.provider, m.created_by, f.share_attempts \
+         FROM strm_files f \
+         JOIN strm_jobs j ON j.id = f.job_id \
+         JOIN cloud_mounts m ON m.id = j.mount_id \
+         WHERE f.job_id = $1 AND f.share_mode = 'share' \
+           AND (f.share_url = '' OR f.share_state = 'failed') \
+           AND (f.share_next_retry_at IS NULL OR f.share_next_retry_at <= now()) \
+         ORDER BY f.id LIMIT $2",
+    )
+    .bind(job_id)
+    .bind(limit.clamp(1, 200))
+    .fetch_all(pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("读取待预热 STRM 分享列表失败：{e}");
+            return (0, 0);
+        }
+    };
+    let mut ok = 0i64;
+    let mut failed = 0i64;
+    let mut owner_cookies: std::collections::HashMap<(i64, String), Option<String>> =
+        std::collections::HashMap::new();
+    for (id, remote_name, remote_file_id, remote_pickcode, provider, owner, attempts) in rows {
+        let Some(owner_id) = owner else {
+            let _ = mark_share_failed(
+                pool,
+                id,
+                "STRM 挂载未记录所属管理员账号，无法自动创建分享",
+                attempts + 1,
+                0,
+                true,
+            )
+            .await;
+            failed += 1;
+            continue;
+        };
+        let key = (owner_id, provider.clone());
+        let cookie_plain = if let Some(cached) = owner_cookies.get(&key) {
+            cached.clone()
+        } else {
+            let ct: Option<(String,)> = sqlx::query_as(
+                "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
+            )
+            .bind(owner_id)
+            .bind(&provider)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let plain = ct.and_then(|(c,)| crate::cloud::decrypt_cookie(ck_secret, &c).ok());
+            owner_cookies.insert(key, plain.clone());
+            plain
+        };
+        let Some(plain) = cookie_plain else {
+            let msg = format!("挂载所属管理员未绑定 {provider} 网盘 CK");
+            let next = attempts + 1;
+            let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next), next >= 3).await;
+            failed += 1;
+            continue;
+        };
+        match crate::cloud_transfer::create_share(
+            mock,
+            &provider,
+            &plain,
+            &remote_file_id,
+            &remote_pickcode,
+            &remote_name,
+        )
+        .await
+        {
+            Ok(share) => {
+                let _ = mark_share_ready(pool, id, &share.share_url, &share.access_code).await;
+                ok += 1;
+            }
+            Err(e) => {
+                let msg = e.user_message().to_string();
+                let next = attempts + 1;
+                let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next), next >= 3).await;
+                failed += 1;
+            }
+        }
+        if !mock {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        }
+    }
+    (ok, failed)
 }
 
 #[cfg(test)]
