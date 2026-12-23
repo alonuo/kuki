@@ -930,6 +930,8 @@ expect_eq "$(echo "$splay" | jq -r '.items[0].share_state')" "ready" "share stat
 expect_eq "$(echo "$splay" | jq -r '.items[0].receipt_status // "none"')" "none" "no user cloud copy before first play"
 STRM_ITEM_ID=$(echo "$splay" | jq -r '[.items[] | select(.remote_name | contains("流浪地球"))][0].strm_file_id')
 STRM_OTHER_ID=$(echo "$splay" | jq -r '[.items[] | select(.remote_name | contains("星际穿越"))][0].strm_file_id')
+STRM_THIRD_ID=$(echo "$splay" | jq -r '[.items[] | select(.remote_name | contains("三体.S01E01"))][0].strm_file_id')
+test -n "$STRM_THIRD_ID" && [ "$STRM_THIRD_ID" != "null" ] || { echo "FAIL: strm item for 三体.S01E01 not found"; exit 1; }
 test -n "$STRM_ITEM_ID" && [ "$STRM_ITEM_ID" != "null" ] || { echo "FAIL: strm item for 流浪地球 not found"; exit 1; }
 test -n "$STRM_OTHER_ID" && [ "$STRM_OTHER_ID" != "null" ] || { echo "FAIL: strm item for 星际穿越 not found"; exit 1; }
 
@@ -1019,11 +1021,50 @@ expect_eq "$(echo "$prewarm" | jq -r .failed)" "0" "manual prewarm has no failur
 code=$(status_code "$PJAR" POST "/api/strm/jobs/$PJOB_ID/prewarm" '{}')
 expect_eq "$code" "403" "regular user cannot prewarm shares"
 
+# 14k-2. 分享状态机深测（真实数据库状态驱动）：pending 冷却 → 503 + Retry-After；冷却结束复用缓存恢复播放；
+#        创建失败（管理员 CK 未绑定）失败状态真正写入数据库 → 冷却期 503 → 管理员重绑后手动预热恢复
+dbp=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"UPDATE strm_files SET share_state = '\''pending'\'', share_error = '\''pending-test'\'', share_next_retry_at = now() + make_interval(secs => 60) WHERE id = '"$STRM_OTHER_ID"'","allow_write":true}')
+expect_eq "$(echo "$dbp" | jq -r .affected_rows)" "1" "smoke sets strm share pending cooldown"
+outp=$(curl -s -o /dev/null -w '%{http_code} %header{retry-after}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_OTHER_ID")
+code="${outp%% *}"
+ra="${outp#* }"
+expect_eq "$code" "503" "pending share cooldown returns 503 without hitting cloud api"
+if [ -n "$ra" ] && [ "$ra" -ge 1 ] 2>/dev/null; then echo "OK: pending retry-after header=$ra"; else echo "FAIL: missing/invalid Retry-After header on pending share ($ra)"; exit 1; fi
+dbp2=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"UPDATE strm_files SET share_next_retry_at = now() - make_interval(secs => 5) WHERE id = '"$STRM_OTHER_ID"'","allow_write":true}')
+expect_eq "$(echo "$dbp2" | jq -r .affected_rows)" "1" "smoke clears pending cooldown"
+loc4=$(curl -s -o /dev/null -w '%{redirect_url}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_OTHER_ID")
+echo "$loc4" | grep -q "mock.cdn.local" && echo "OK: strm play recovers after pending cooldown" || { echo "FAIL: unexpected redirect '$loc4'"; exit 1; }
+
+# 分享创建失败路径（管理员未绑定 115 CK）：失败状态/退避冷却必须真正写入数据库，不能每次播放都重打网盘接口
+dbr=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"UPDATE strm_files SET share_state = '\''none'\'', share_url = substr(share_url, 1, 0), access_code = substr(access_code, 1, 0), share_error = substr(share_error, 1, 0), share_attempts = 0, share_next_retry_at = NULL WHERE id = '"$STRM_THIRD_ID"'","allow_write":true}')
+expect_eq "$(echo "$dbr" | jq -r .affected_rows)" "1" "smoke resets third strm share state"
+unbind=$(api "$ADMIN_JAR" DELETE /api/me/cloud/115)
+expect_eq "$(echo "$unbind" | jq -r .ok)" "true" "admin unbinds 115 cookie before share failure test"
+code=$(curl -s -o /dev/null -w '%{http_code}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_THIRD_ID")
+expect_eq "$code" "400" "share creation fails when admin ck missing"
+splay7=$(api "$PJAR" GET /api/play/strm)
+expect_eq "$(echo "$splay7" | jq -r --argjson sid "$STRM_THIRD_ID" '[.items[] | select(.strm_file_id==$sid)][0].share_state')" "failed" "share failure state persisted to database"
+expect_eq "$(echo "$splay7" | jq -r --argjson sid "$STRM_THIRD_ID" '[.items[] | select(.strm_file_id==$sid)][0].share_error | length > 0')" "true" "share failure error persisted to database"
+outp2=$(curl -s -o /dev/null -w '%{http_code} %header{retry-after}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_THIRD_ID")
+code="${outp2%% *}"
+ra2="${outp2#* }"
+expect_eq "$code" "503" "failed share cooldown returns 503 immediately"
+if [ -n "$ra2" ] && [ "$ra2" -ge 1 ] 2>/dev/null; then echo "OK: failed share retry-after=$ra2"; else echo "FAIL: missing/invalid Retry-After on failed share ($ra2)"; exit 1; fi
+rebind=$(post_json "$ADMIN_JAR" PUT /api/me/cloud/115 '{"cookie":"UID=90001_Admin; CID=admincid123; SEID=adminseid456"}')
+expect_eq "$(echo "$rebind" | jq -r .provider)" "115" "admin rebinds 115 cookie"
+prewarm2=$(post_json "$ADMIN_JAR" POST "/api/strm/jobs/$PJOB_ID/prewarm" '{}')
+expect_eq "$(echo "$prewarm2" | jq -r .prewarmed)" "1" "manual prewarm recovers failed share (force ignores cooldown)"
+expect_eq "$(echo "$prewarm2" | jq -r .failed)" "0" "manual prewarm recovery has no failures"
+splay8=$(api "$PJAR" GET /api/play/strm)
+expect_eq "$(echo "$splay8" | jq -r --argjson sid "$STRM_THIRD_ID" '[.items[] | select(.strm_file_id==$sid)][0].share_state')" "ready" "recovered share state ready"
+loc5=$(curl -s -o /dev/null -w '%{redirect_url}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_THIRD_ID")
+echo "$loc5" | grep -q "mock.cdn.local" && echo "OK: strm play works after manual prewarm recovery" || { echo "FAIL: unexpected redirect '$loc5'"; exit 1; }
+
 # 修改用户信息（改名）→ 播放记录用户名同步更新；.strm 文件不变
 updp=$(post_json "$ADMIN_JAR" PATCH "/api/users/$PUSER_ID" '{"username":"player_v"}')
 expect_eq "$(echo "$updp" | jq -r .username)" "player_v" "admin renames player user"
 expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r --argjson uid "$PUSER_ID" '[.items[] | select(.user_id==$uid) | .username] | unique | join(",")')" "player_v" "play records username updated after rename"
-expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r '[.items[] | select(.username=="player_v")] | length')" "4" "all renamed user records updated"
+expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r '[.items[] | select(.username=="player_v")] | length')" "9" "all renamed user records updated"
 expect_eq "$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')" "$hash_before" "strm files unchanged after user rename"
 
 # 删除用户 → 播放记录与用户副本收据随数据库级联删除；磁盘 .strm 文件与管理员侧 STRM 记录保持不变

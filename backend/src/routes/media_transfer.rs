@@ -48,15 +48,17 @@ pub async fn transfer_media(
 
     // 仅更新当前用户自己的接收记录（转存到本人网盘）；不影响管理员资源或其他用户
     sqlx::query(
-        "INSERT INTO user_media_receipts (user_id, media_id, status, remote_file_id, remote_name, remote_pickcode, transferred_at) \
-         VALUES ($1, $2, 'received', $3, $4, $5, now()) \
+        "INSERT INTO user_media_receipts (user_id, media_id, status, provider, remote_file_id, remote_name, remote_pickcode, transferred_at) \
+         VALUES ($1, $2, 'received', $3, $4, $5, $6, now()) \
          ON CONFLICT (user_id, media_id) DO UPDATE SET \
              status = 'received', received_at = now(), watched_at = NULL, cleaned_at = NULL, \
+             provider = EXCLUDED.provider, \
              remote_file_id = EXCLUDED.remote_file_id, remote_name = EXCLUDED.remote_name, \
              remote_pickcode = EXCLUDED.remote_pickcode, transferred_at = now(), updated_at = now()",
     )
     .bind(actor.id)
     .bind(id)
+    .bind(&row.provider)
     .bind(&result.remote_file_id)
     .bind(&result.remote_name)
     .bind(&result.remote_pickcode)

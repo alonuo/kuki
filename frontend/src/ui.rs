@@ -408,6 +408,7 @@ fn Shell(me: Me) -> impl IntoView {
                         <button type="button" class=move || nav_class(Page::DbAdmin) on:click=move |_| set_page.set(Page::DbAdmin)>
                             <span class="nav-ico">"🗄"</span>"数据库管理"
                         </button>
+                    })}
                     {can_media.then(|| view! {
                         <button type="button" class=move || nav_class(Page::Players) on:click=move |_| set_page.set(Page::Players)>
                             <span class="nav-ico">"🎬"</span>"播放器"
@@ -418,7 +419,7 @@ fn Shell(me: Me) -> impl IntoView {
                             <span class="nav-ico">"🎛"</span>"播放器对接"
                         </button>
                     })}
-                    })}                    <button type="button" class=move || nav_class(Page::Profile) on:click=move |_| set_page.set(Page::Profile)>
+                    <button type="button" class=move || nav_class(Page::Profile) on:click=move |_| set_page.set(Page::Profile)>
                         <span class="nav-ico">"👤"</span>"个人中心"
                     </button>
                 </nav>

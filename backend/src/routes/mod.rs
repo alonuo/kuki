@@ -13,14 +13,15 @@ pub mod db;
 pub mod players;
 
 use axum::{
-    extract::{DefaultBodyLimit, Request},
-    http::Method,
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
+    http::{HeaderValue, Method},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, post, put},
     Json, Router,
 };
 use serde_json::json;
+use std::net::SocketAddr;
 
 use crate::{error::ApiError, AppState};
 
@@ -185,6 +186,41 @@ pub async fn csrf_guard(req: Request, next: Next) -> Response {
             .unwrap_or(false);
         if !ok {
             return ApiError::forbidden("缺少 CSRF 保护头（x-requested-with）").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+/// 记录真实客户端 IP：默认使用 TCP 对端地址（ConnectInfo）；只有显式启用 TRUST_PROXY_HEADERS
+/// （开发/测试默认启用）时才采信 X-Forwarded-For。结果写入内部头 `x-yunmu-client-ip`，
+/// 客户端伪造的同名头会被覆盖，避免通过伪造 IP 绕过登录限流或污染审计日志。
+pub async fn client_ip_guard(
+    State(state): State<AppState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let forwarded = if state.config.trust_proxy_headers {
+        req.headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let peer = connect_info
+        .map(|ci| ci.0.ip().to_string())
+        .filter(|s| !s.is_empty());
+    match forwarded.or(peer) {
+        Some(ip) => {
+            if let Ok(value) = HeaderValue::from_str(&ip) {
+                req.headers_mut().insert("x-yunmu-client-ip", value);
+            }
+        }
+        None => {
+            req.headers_mut().remove("x-yunmu-client-ip");
         }
     }
     next.run(req).await

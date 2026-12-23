@@ -783,10 +783,13 @@ pub async fn public_strm_play(
         None => None,
     };
 
-    // 0) 已有可用副本：直接复用副本播放，完全不依赖分享状态（分享冷却不影响已有副本的用户）
+    // 0) 已有可用副本且收据网盘类型与当前 STRM 一致：直接复用副本播放，不依赖分享状态
     let receipt = playback::find_strm_receipt(&state.pool, user_id, strm_file_id).await?;
+    let receipt_provider =
+        playback::find_strm_receipt_provider(&state.pool, user_id, strm_file_id).await?;
+    let receipt_provider_matches = matches!(receipt_provider.as_deref(), Some(p) if p == src.provider);
     let existing_copy: Option<(String, String)> = match &receipt {
-        Some((st, fid, pc)) if st != "cleaned" && !fid.is_empty() => {
+        Some((st, fid, pc)) if st != "cleaned" && !fid.is_empty() && receipt_provider_matches => {
             Some((fid.clone(), pc.clone()))
         }
         _ => None,
@@ -1122,7 +1125,9 @@ pub async fn public_strm_play(
     // 3) 原子抢占转存权（避免并发播放重复转存出多份无法清理的副本），再转存分享（分享未生效时短等待重试）
     let receipt = playback::find_strm_receipt(&state.pool, user_id, strm_file_id).await?;
     let (remote_file_id, remote_pickcode, transfer_note) = match receipt {
-        Some((st, fid, pc)) if st != "cleaned" && !fid.is_empty() => {
+        Some((st, fid, pc))
+            if st != "cleaned" && !fid.is_empty() && receipt_provider_matches =>
+        {
             (fid, pc, "复用已有网盘副本".to_string())
         }
         _ => {

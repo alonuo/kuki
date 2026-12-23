@@ -226,7 +226,7 @@ pub fn MountPage() -> impl IntoView {
                         </label>
                         <label class="field">
                             <span>"网盘类型"</span>
-                            <select on:change=move |ev| set_f_provider.set(event_target_value(&ev))>
+                            <select prop:disabled=move || edit_id.get().is_some() on:change=move |ev| set_f_provider.set(event_target_value(&ev))>
                                 <option value="115" prop:selected=move || f_provider.get() == "115">"115 网盘"</option>
                                 <option value="123" prop:selected=move || f_provider.get() == "123">"123 云盘"</option>
                             </select>

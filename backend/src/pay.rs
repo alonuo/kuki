@@ -257,9 +257,13 @@ async fn alipay_request(
     params.insert("format".into(), "JSON".into());
     params.insert("charset".into(), "utf-8".into());
     params.insert("sign_type".into(), "RSA2".into());
+    let beijing = chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8 偏移有效");
     params.insert(
         "timestamp".into(),
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        chrono::Utc::now()
+            .with_timezone(&beijing)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
     );
     params.insert("version".into(), "1.0".into());
     params.insert("biz_content".into(), biz.to_string());

@@ -289,6 +289,8 @@ pub async fn forgot_password(
     headers: HeaderMap,
     Json(body): Json<ForgotPasswordReq>,
 ) -> Result<Json<Value>, ApiError> {
+    let ip = audit::client_ip(&headers);
+    check_password_reset_rate_limit(&state, &ip).await?;
     let email = body.email.trim().to_lowercase();
     let row: Option<(i64, String, String)> =
         sqlx::query_as("SELECT id, username, status FROM users WHERE email = $1")
@@ -296,14 +298,18 @@ pub async fn forgot_password(
             .fetch_optional(&state.pool)
             .await?;
 
+    // 统一响应（不暴露邮箱是否存在；SMTP 发送失败也返回同样的结果，只记录服务端日志）
     let mut payload = json!({
         "ok": true,
-        "message": "如果该邮箱存在，系统已生成重置令牌（30 分钟内有效）",
+        "message": "如果该邮箱对应已激活的账号，系统已发送重置密码邮件（30 分钟内有效）；未收到请检查垃圾邮件或稍后重试",
         "reset_token": Value::Null
     });
+    let mut audit_user: Option<(i64, String)> = None;
+    let mut audit_detail = "申请重置密码（未匹配到已激活账号）".to_string();
 
     if let Some((user_id, username, status)) = row {
         if status == "active" {
+            audit_user = Some((user_id, username.clone()));
             let raw_token = auth::random_token(48);
             let token_hash = auth::sha256_hex(&raw_token);
             sqlx::query(
@@ -321,7 +327,6 @@ pub async fn forgot_password(
             .execute(&state.pool)
             .await?;
 
-            let mut delivered = false;
             if let Some(smtp) = state.config.smtp.as_ref() {
                 match crate::mail::send_reset_email(
                     smtp,
@@ -333,46 +338,53 @@ pub async fn forgot_password(
                 .await
                 {
                     Ok(()) => {
-                        delivered = true;
+                        audit_detail = "申请重置密码（邮件已发送）".to_string();
                         tracing::info!(user = %username, "重置密码邮件已发送");
-                        payload["message"] = Value::String(
-                            "重置密码邮件已发送，请查收收件箱（30 分钟内有效）".to_string(),
-                        );
                     }
                     Err(e) => {
+                        audit_detail = "申请重置密码（邮件发送失败）".to_string();
                         tracing::error!(user = %username, "发送重置密码邮件失败：{e:?}");
-                        return Err(e);
+                        if let Err(e2) = sqlx::query(
+                            "UPDATE password_reset_tokens SET used_at = now() WHERE token_hash = $1",
+                        )
+                        .bind(&token_hash)
+                        .execute(&state.pool)
+                        .await
+                        {
+                            tracing::warn!("作废未送达的重置令牌失败：{e2}");
+                        }
                     }
                 }
             } else {
+                audit_detail = "申请重置密码".to_string();
                 tracing::info!(
                     user = %username,
                     "未配置 SMTP，已生成密码重置令牌（开发模式会随响应返回）"
                 );
             }
 
-            let detail = if delivered {
-                "申请重置密码（邮件已发送）"
-            } else {
-                "申请重置密码"
-            };
-            audit::log(
-                &state.pool,
-                Some(user_id),
-                &username,
-                "auth.password_reset_request",
-                "user",
-                &user_id.to_string(),
-                detail,
-                &audit::client_ip(&headers),
-            )
-            .await;
-
             if state.config.expose_reset_token {
                 payload["reset_token"] = Value::String(raw_token);
             }
         }
     }
+
+    let (actor_id, actor_name, target_id) = match &audit_user {
+        Some((uid, name)) => (Some(*uid), name.clone(), uid.to_string()),
+        None => (None, email.clone(), String::new()),
+    };
+    audit::log(
+        &state.pool,
+        actor_id,
+        &actor_name,
+        "auth.password_reset_request",
+        "user",
+        &target_id,
+        &audit_detail,
+        &ip,
+    )
+    .await;
+
     Ok(Json(payload))
 }
 
@@ -381,29 +393,33 @@ pub async fn reset_password(
     headers: HeaderMap,
     Json(body): Json<ResetPasswordReq>,
 ) -> Result<Json<Value>, ApiError> {
-    let token_hash = auth::sha256_hex(body.token.trim());
-    let row: Option<(i64, i64, String)> = sqlx::query_as(
-        "SELECT t.id, t.user_id, u.username FROM password_reset_tokens t \
-         JOIN users u ON u.id = t.user_id \
-         WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now()",
-    )
-    .bind(&token_hash)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some((token_id, user_id, username)) = row else {
-        return Err(ApiError::bad_request("重置令牌无效或已过期"));
-    };
+    // 先校验并计算新密码哈希，再原子消费令牌（密码不合规时不会消耗令牌）
     auth::validate_password(&body.new_password)?;
     let new_hash = auth::hash_password(&body.new_password)?;
+    let token_hash = auth::sha256_hex(body.token.trim());
 
     let mut tx = state.pool.begin().await?;
+    // 原子消费令牌并校验账号仍为 active：并发提交同一令牌时只有一个请求能成功
+    let row: Option<(i64,)> = sqlx::query_as(
+        "UPDATE password_reset_tokens t SET used_at = now() FROM users u \
+         WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now() \
+           AND u.id = t.user_id AND u.status = 'active' \
+         RETURNING t.user_id",
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((user_id,)) = row else {
+        let _ = tx.rollback().await;
+        return Err(ApiError::bad_request("重置令牌无效、已过期或账号已被禁用"));
+    };
+    let (username,): (String,) = sqlx::query_as("SELECT username FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2")
         .bind(&new_hash)
         .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE password_reset_tokens SET used_at = now() WHERE id = $1")
-        .bind(token_id)
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM sessions WHERE user_id = $1")
@@ -441,6 +457,24 @@ async fn check_login_rate_limit(state: &AppState, ip: &str) -> Result<(), ApiErr
             "登录失败次数过多，请 {} 分钟后再试",
             (state.config.login_rate_limit_window_secs + 59) / 60
         )));
+    }
+    Ok(())
+}
+
+/// 忘记密码限流：同一来源 IP 在窗口内最多提交 N 次重置申请（复用登录限流配置与审计表）。
+async fn check_password_reset_rate_limit(state: &AppState, ip: &str) -> Result<(), ApiError> {
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'auth.password_reset_request' AND ip = $1 \
+         AND created_at > now() - ($2::double precision * interval '1 second')",
+    )
+    .bind(ip)
+    .bind(state.config.login_rate_limit_window_secs as f64)
+    .fetch_one(&state.pool)
+    .await?;
+    if count >= state.config.login_rate_limit_max {
+        return Err(ApiError::TooManyRequests(
+            "重置密码申请过于频繁，请稍后再试".to_string(),
+        ));
     }
     Ok(())
 }

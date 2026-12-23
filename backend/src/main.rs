@@ -129,12 +129,22 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let app = app.layer(TraceLayer::new_for_http()).with_state(state.clone());
+    let app = app
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            routes::client_ip_guard,
+        ))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state.clone());
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], state.config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("listening on http://{addr}");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -309,13 +319,28 @@ async fn seed_admin(
         .fetch_optional(pool)
         .await?;
 
+    let (admin_holders,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.name = 'admin'",
+    )
+    .fetch_one(pool)
+    .await?;
+
     if let Some((user_id,)) = existing {
-        sqlx::query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+        // 只有当前完全没有 admin 角色用户时才补授权，避免管理员改名/删号后他人注册同名账号重启提权
+        if admin_holders == 0 {
+            sqlx::query(
+                "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            )
             .bind(user_id)
             .bind(admin_role.0)
             .execute(pool)
             .await?;
-        tracing::info!("admin user '{username}' already exists; ensured admin role");
+            tracing::warn!("系统中没有任何管理员，已为现有用户 '{username}' 补授权 admin 角色");
+        } else {
+            tracing::info!(
+                "admin user '{username}' already exists; admin role already held by {admin_holders} account(s), leaving roles unchanged"
+            );
+        }
         return Ok(());
     }
 

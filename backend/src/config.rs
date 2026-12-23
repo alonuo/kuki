@@ -31,6 +31,8 @@ pub struct Config {
     /// 登录限流：窗口内允许的失败登录次数上限与窗口秒数
     pub login_rate_limit_max: i64,
     pub login_rate_limit_window_secs: i64,
+    /// 是否信任 X-Forwarded-For（默认生产 false、开发 true）；未启用时按 TCP 对端地址识别客户端
+    pub trust_proxy_headers: bool,
     /// SMTP 配置；未配置时忘记密码走开发回退（令牌写日志 / 按 EXPOSE_RESET_TOKEN 返回）
     pub smtp: Option<mail::SmtpConfig>,
     /// 用于邮件正文中的面板地址
@@ -457,6 +459,12 @@ impl Config {
             .and_then(|v| v.parse::<i64>().ok())
             .map(|v| v.clamp(10, 86_400))
             .unwrap_or(600);
+        let trust_proxy_headers = env_bool("TRUST_PROXY_HEADERS").unwrap_or(!is_prod);
+        if trust_proxy_headers && is_prod {
+            tracing::warn!(
+                "TRUST_PROXY_HEADERS=true：生产环境仅在面板前面有可信反向代理（且代理会覆盖 X-Forwarded-For）时才可启用"
+            );
+        }
         // 支付渠道配置：支付宝当面付（公钥模式 RSA2）与易支付兼容网关；演示渠道仅非生产可用
         let alipay_app_id = env::var("ALIPAY_APP_ID")
             .map(|v| v.trim().to_string())
@@ -510,6 +518,7 @@ impl Config {
             emby_mock,
             login_rate_limit_max,
             login_rate_limit_window_secs,
+            trust_proxy_headers,
             smtp,
             app_base_url,
             strm_root_dir,

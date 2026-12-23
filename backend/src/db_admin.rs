@@ -763,6 +763,9 @@ pub async fn run_query(pool: &PgPool, sql: &str, allow_write: bool) -> Result<Qu
 
     if is_query {
         let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("SET LOCAL statement_timeout = '8000'")
             .execute(&mut *tx)
             .await?;
@@ -930,7 +933,8 @@ pub async fn create_backup(pool: &PgPool) -> Result<BackupFile, ApiError> {
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE c.relkind IN ('r', 'p') \
            AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
-           AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
+          AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
+          AND c.relname <> '_sqlx_migrations' \
          ORDER BY n.nspname, c.relname",
     )
     .fetch_all(pool)
@@ -1010,19 +1014,44 @@ pub async fn restore_backup_json(pool: &PgPool, content: &str) -> Result<Restore
         )));
     }
 
-    // 只恢复目标库中存在对应表的数据；逐表取当前列用于过滤（兼容备份中多出的旧列）
+    // 只恢复目标库中存在对应表的数据；按「备份列 ∩ 当前列」显式列插入（兼容旧备份缺少新增列，新列走默认值）
     let mut targets: Vec<(BackupTable, Vec<String>)> = Vec::new();
     for t in backup.tables {
+        if t.name == "_sqlx_migrations" {
+            continue;
+        }
         if quote_ident(&t.schema).is_err() || quote_ident(&t.name).is_err() {
             return Err(ApiError::bad_request("备份中包含不合法的表名"));
         }
         if table_exists(pool, &t.schema, &t.name).await? {
             let current_cols = table_columns(pool, &t.schema, &t.name).await?;
-            targets.push((t, current_cols));
+            let backup_cols: Vec<String> = if t.columns.is_empty() {
+                t.rows
+                    .first()
+                    .and_then(|r| r.as_object())
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default()
+            } else {
+                t.columns.clone()
+            };
+            let cols: Vec<String> = current_cols
+                .into_iter()
+                .filter(|c| backup_cols.iter().any(|b| b == c))
+                .collect();
+            if cols.is_empty() {
+                tracing::warn!(
+                    "恢复备份：表 {}.{} 没有可恢复的公共列，已跳过",
+                    t.schema,
+                    t.name
+                );
+                continue;
+            }
+            targets.push((t, cols));
         } else {
             tracing::warn!("恢复备份：目标库缺少表 {}.{}，已跳过", t.schema, t.name);
         }
     }
+
     if targets.is_empty() {
         return Err(ApiError::bad_request(
             "备份中没有可恢复的表（目标数据库缺少对应表结构）",
@@ -1043,7 +1072,7 @@ pub async fn restore_backup_json(pool: &PgPool, content: &str) -> Result<Restore
             .map_err(map_sql_error)?;
     }
     // 2) 按备份正序（父表先插）写入数据
-    for (t, current_cols) in targets.iter() {
+    for (t, cols) in targets.iter() {
         if t.rows.is_empty() {
             continue;
         }
@@ -1054,7 +1083,7 @@ pub async fn restore_backup_json(pool: &PgPool, content: &str) -> Result<Restore
             .map(|row| {
                 let mut obj = serde_json::Map::new();
                 if let Some(map) = row.as_object() {
-                    for col in current_cols {
+                    for col in cols {
                         if let Some(v) = map.get(col) {
                             obj.insert(col.clone(), v.clone());
                         }
@@ -1063,9 +1092,14 @@ pub async fn restore_backup_json(pool: &PgPool, content: &str) -> Result<Restore
                 Value::Object(obj)
             })
             .collect();
+        let mut quoted_cols: Vec<String> = Vec::with_capacity(cols.len());
+        for c in cols {
+            quoted_cols.push(quote_ident(c)?);
+        }
+        let col_list = quoted_cols.join(", ");
         let payload = Value::Array(filtered);
         let sql = format!(
-            "INSERT INTO {qt} SELECT * FROM jsonb_populate_recordset(NULL::{qt}, $1::jsonb)"
+            "INSERT INTO {qt} ({col_list}) SELECT {col_list} FROM jsonb_populate_recordset(NULL::{qt}, $1::jsonb)"
         );
         sqlx::query(&sql)
             .bind(&payload)

@@ -250,8 +250,28 @@ pub async fn update_media(
         Some(value) => clean_category(&value)?,
         None => existing.category,
     };
-    let provider = match body.provider {
-        Some(value) => cloud::validate_provider(&value)?.to_string(),
+    let new_provider = match body.provider {
+        Some(value) => Some(cloud::validate_provider(&value)?.to_string()),
+        None => None,
+    };
+    if let Some(np) = &new_provider {
+        if *np != existing.provider {
+            let (active,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM user_media_receipts \
+                 WHERE media_id = $1 AND remote_file_id <> '' AND status <> 'cleaned'",
+            )
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+            if active > 0 {
+                return Err(ApiError::bad_request(
+                    "该资源仍有用户网盘中的有效副本，不能修改网盘类型（避免清理时删错网盘文件）；请先让用户清理副本，或新建资源",
+                ));
+            }
+        }
+    }
+    let provider = match new_provider {
+        Some(v) => v,
         None => existing.provider,
     };
     let share_url = match body.share_url {
@@ -499,14 +519,14 @@ pub async fn cleanup_media(
     actor.require("media:read")?;
 
     let row = load_media_row(&state.pool, id).await?;
-    let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT status, remote_file_id FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
+    let existing: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT status, remote_file_id, provider FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
     )
     .bind(actor.id)
     .bind(id)
     .fetch_optional(&state.pool)
     .await?;
-    let (status, remote_file_id) = match existing {
+    let (status, remote_file_id, receipt_provider) = match existing {
         None => {
             return Err(ApiError::bad_request(
                 "请先转存/接收该资源，看完并标记后再清理",
@@ -527,6 +547,11 @@ pub async fn cleanup_media(
     // 如果用户曾把资源转存到自己的网盘，先删除“用户本人网盘中的副本”（只用当前用户自己的 CK）
     let mut remote_deleted = false;
     if !remote_file_id.is_empty() {
+        if receipt_provider.trim() != row.provider {
+            return Err(ApiError::bad_request(
+                "副本记录的网盘类型与当前资源不一致（或无法确认），已拒绝清理以避免删错网盘文件；请重新转存该资源后再清理",
+            ));
+        }
         let cookie: Option<(String,)> = sqlx::query_as(
             "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
         )

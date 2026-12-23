@@ -596,8 +596,10 @@ pub async fn claim_strm_share(
     let res = sqlx::query(
         "UPDATE strm_files SET share_state = 'pending', share_error = '', share_checked_at = now(), \
          share_next_retry_at = now() + make_interval(secs => 15) \
-         WHERE id = $1 AND share_url = '' AND share_state IN ('none', 'failed') \
-           AND ($2 OR share_next_retry_at IS NULL OR share_next_retry_at <= now())",
+         WHERE id = $1 AND share_url = '' AND ( \
+             (share_state IN ('none', 'failed') AND ($2 OR share_next_retry_at IS NULL OR share_next_retry_at <= now())) \
+             OR (share_state = 'pending' AND share_next_retry_at IS NOT NULL AND share_next_retry_at <= now()) \
+         )",
     )
     .bind(strm_file_id)
     .bind(force)
@@ -614,15 +616,19 @@ pub async fn claim_strm_receipt(
     strm_file_id: i64,
     provider: &str,
 ) -> Result<bool, ApiError> {
-    // 清理崩溃残留的占位（60 秒前且没有远端副本 id）
-    let _ = sqlx::query(
+    // 清理崩溃残留的占位（60 秒前且没有远端副本 id）、已清理记录，以及网盘类型已变更的旧收据
+    if let Err(e) = sqlx::query(
         "DELETE FROM strm_receipts WHERE user_id = $1 AND strm_file_id = $2 \
-         AND (status = 'cleaned' OR (remote_file_id = '' AND updated_at < now() - make_interval(secs => 60)))",
+         AND (status = 'cleaned' OR (remote_file_id = '' AND updated_at < now() - make_interval(secs => 60)) OR provider <> $3)",
     )
     .bind(user_id)
     .bind(strm_file_id)
+    .bind(provider)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::warn!("清理 STRM 旧收据占位失败：{e}");
+    }
     let res = sqlx::query(
         "INSERT INTO strm_receipts (user_id, strm_file_id, provider, status) VALUES ($1, $2, $3, 'received') \
          ON CONFLICT (user_id, strm_file_id) DO NOTHING",

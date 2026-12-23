@@ -257,12 +257,22 @@ pub async fn update_user(
         Some(value) => value.trim().to_lowercase(),
         None => cur_email,
     };
+    let cur_was_active = cur_status == "active";
     let status = body.status.unwrap_or(cur_status);
     auth::validate_username(&username)?;
     auth::validate_email(&email)?;
     validate_status(&status)?;
     if id == actor.id && status != "active" {
         return Err(ApiError::bad_request("不能禁用自己的账号"));
+    }
+    if cur_was_active
+        && status == "disabled"
+        && user_has_admin_role(&state.pool, id).await?
+        && other_active_admins(&state.pool, id).await? == 0
+    {
+        return Err(ApiError::bad_request(
+            "系统必须至少保留一个启用状态的管理员账号，不能禁用最后一个管理员",
+        ));
     }
 
     let mut password_changed = false;
@@ -335,13 +345,22 @@ pub async fn delete_user(
     if id == actor.id {
         return Err(ApiError::bad_request("不能删除当前登录的账号"));
     }
-    let existing: Option<(String,)> = sqlx::query_as("SELECT username FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
-    let Some((username,)) = existing else {
+    let existing: Option<(String, String)> =
+        sqlx::query_as("SELECT username, status FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((username, target_status)) = existing else {
         return Err(ApiError::not_found("用户不存在"));
     };
+    if target_status == "active"
+        && user_has_admin_role(&state.pool, id).await?
+        && other_active_admins(&state.pool, id).await? == 0
+    {
+        return Err(ApiError::bad_request(
+            "系统必须至少保留一个启用状态的管理员账号，不能删除最后一个管理员",
+        ));
+    }
 
     // 说明：删除用户仅依赖数据库外键级联删除（play_records / user_media_receipts / sessions 等），
     // 不会修改或删除磁盘上的任何 .strm 文件；本地媒体库保持原样。
@@ -373,11 +392,12 @@ pub async fn set_roles(
     let actor = auth::require_user(&state, &headers).await?;
     actor.require("user:write")?;
 
-    let target: Option<(String,)> = sqlx::query_as("SELECT username FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
-    let Some((target_name,)) = target else {
+    let target: Option<(String, String)> =
+        sqlx::query_as("SELECT username, status FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((target_name, target_status)) = target else {
         return Err(ApiError::not_found("用户不存在"));
     };
 
@@ -396,6 +416,24 @@ pub async fn set_roles(
         if count != desired.len() as i64 {
             return Err(ApiError::bad_request("包含不存在的角色"));
         }
+    }
+
+    let admin_role_id: Option<i64> =
+        sqlx::query_as::<_, (i64,)>("SELECT id FROM roles WHERE name = 'admin'")
+            .fetch_optional(&state.pool)
+            .await?
+            .map(|(rid,)| rid);
+    let wants_admin = admin_role_id
+        .map(|rid| desired.contains(&rid))
+        .unwrap_or(false);
+    if target_status == "active"
+        && user_has_admin_role(&state.pool, id).await?
+        && !wants_admin
+        && other_active_admins(&state.pool, id).await? == 0
+    {
+        return Err(ApiError::bad_request(
+            "系统必须至少保留一个启用状态的管理员账号，不能移除最后一个管理员",
+        ));
     }
 
     // 不允许改变自己的角色（避免管理员误操作把自己锁在门外）；角色集合未变化时放行。
@@ -456,4 +494,29 @@ pub async fn set_roles(
     )
     .await;
     Ok(Json(load_user_dto(&state.pool, id).await?))
+}
+
+/// 目标用户当前是否拥有 admin 角色。
+async fn user_has_admin_role(pool: &sqlx::PgPool, user_id: i64) -> Result<bool, ApiError> {
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id \
+         WHERE ur.user_id = $1 AND r.name = 'admin'",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(count > 0)
+}
+
+/// 除指定用户外，仍处于启用状态的管理员数量。
+async fn other_active_admins(pool: &sqlx::PgPool, exclude_user_id: i64) -> Result<i64, ApiError> {
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(DISTINCT u.id) FROM users u \
+         JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id \
+         WHERE r.name = 'admin' AND u.status = 'active' AND u.id <> $1",
+    )
+    .bind(exclude_user_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
 }

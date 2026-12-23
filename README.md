@@ -102,7 +102,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **STRM 媒体库**：默认保存在命名卷 `yunmu_strm_library`（容器内 `/app/strm_library`）；要让 Emby / Jellyfin 扫描宿主机目录，把 `docker-compose.yml` 中 `app.volumes` 的 `strm_library:/app/strm_library` 换成 `./strm_library:/app/strm_library`（宿主机目录需对容器内 uid 10001 可写，例如 `sudo chown -R 10001:10001 ./strm_library`）。
 - **数据持久化与升级**：数据库在命名卷 `yunmu_pgdata`（应用数据在 `yunmu_appdata`），`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `docker compose up -d --build` 本地重建），启动时会自动执行新数据库迁移。只有加 `-v` 的 `docker compose down -v` 才会清空数据。
 - **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行在容器内执行：`docker compose exec app yunmu backup /app/data/backup.json` 与 `docker compose exec app yunmu restore /app/data/backup.json`（也接受 `.sql`）。
-- **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS（代理记得透传 `X-Forwarded-For`，登录限流按该头统计）。
+- **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS。审计与登录限流默认按 TCP 对端地址识别客户端；若面板前有可信反向代理，请在 `.env` 设置 `TRUST_PROXY_HEADERS=true`（并确保代理覆盖客户端传来的 `X-Forwarded-For`）。
 - **先部署、后填 key（零 key 也能启动）**：`.env` 里 `CK_ENCRYPTION_KEY`、`ADMIN_PASSWORD`、`TMDB_API_KEY`、`SMTP_*`、`ALIPAY_*`、`EPAY_*` 全部可以先留空，直接 `docker compose up -d`：
   - `CK_ENCRYPTION_KEY` 留空时自动生成并持久化在 `yunmu_appdata` 卷（`/app/data/ck_encryption_key`，重启不变，**请备份该卷**；更换密钥会导致已保存的网盘 CK 无法解密）；
   - 管理员默认用户名 `admin`；`ADMIN_PASSWORD` 留空时首次启动生成随机密码并只在启动日志打印一次：`docker compose logs app | grep 随机密码`（登录后到「个人中心」修改）；
@@ -119,7 +119,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | `USE_HOST_PG` | `auto` | 仅一键脚本：`auto` 自动探测本机 5432；`0` 强制使用内置 postgres 容器；`1` 强制使用宿主机库 |
 | `PORT` | `3000` | 监听端口 |
 | `APP_ENV` | `development` | `production` 时默认关闭令牌回显并开启 Secure Cookie |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / 空 | 首次启动创建管理员（已存在则只确保拥有 `admin` 角色，不覆盖已有密码）；`ADMIN_PASSWORD` 留空时自动生成 16 位随机密码并打印在启动日志（登录后请立即修改） |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / 空 | 首次启动创建管理员；对同名已有用户只有在系统中没有任何 `admin` 角色账号时才补授权（防止他人注册同名账号后重启提权），且不覆盖已有密码；`ADMIN_PASSWORD` 留空时自动生成 16 位随机密码并打印在启动日志（登录后请立即修改） |
 | `ADMIN_EMAIL` | `admin@example.com` | 初始管理员邮箱 |
 | `FRONTEND_DIST` | `frontend/dist` | 前端构建产物目录（相对运行目录） |
 | `EXPOSE_RESET_TOKEN` | 开发模式 `true` | 忘记密码接口是否在响应中返回 `reset_token`（仅限开发调试；生产务必关闭） |
@@ -132,6 +132,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | `STRM_ROOT_DIR` | `./strm_library` | 本地 STRM 媒体库根目录；每个同步任务在自己的子目录下生成 `.strm` / `.nfo` / `poster.jpg` |
 | `LOGIN_RATE_LIMIT_MAX` | `5` | 同一 IP 在窗口内允许的失败登录次数上限（1-100），超过返回 429 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECS` | `600` | 登录限流统计窗口（秒，10-86400） |
+| `TRUST_PROXY_HEADERS` | 开发/测试 `true`，生产 `false` | 是否采信 `X-Forwarded-For` 第一段作为客户端 IP（审计/限流）；默认使用 TCP 对端地址。仅当面板位于可信反向代理之后才在生产开启 |
 | `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` | 空 | 三项齐全才启用真实邮件找回密码；未配置走开发回退 |
 | `SMTP_PORT` | `465` | SMTP 端口（465 默认隐式 TLS，其他端口默认 STARTTLS） |
 | `SMTP_TLS` | 按端口自动 | `tls`（隐式 TLS）/ `starttls` / `none`（明文，仅本地测试） |
@@ -234,7 +235,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - 当前会话 Cookie 设置了 `HttpOnly`、`SameSite=Strict`，写请求校验 `x-requested-with` 头；生产环境请置于 HTTPS 后并设置 `COOKIE_SECURE=true` 与 `APP_ENV=production`
 - 登录接口已按 IP 限流（`LOGIN_RATE_LIMIT_MAX` / `LOGIN_RATE_LIMIT_WINDOW_SECS`，超限返回 429）；公网部署仍建议叠加反向代理限流
 - 忘记密码目前把令牌写入日志；接入真实邮件服务后即可去掉 `EXPOSE_RESET_TOKEN`
-- 审计日志 IP 取自 `x-forwarded-for` / `x-real-ip` 请求头，部署在可信反向代理后使用
+- 审计日志与登录限流默认使用 TCP 对端地址；仅当 `TRUST_PROXY_HEADERS=true`（开发/测试默认启用，生产默认关闭）时才采信 `x-forwarded-for`，且由服务端中间件写入内部头，客户端伪造的同名头会被覆盖
 - 前端尚未做路由持久化（刷新后回到默认页），可按需接入 `leptos_router`
 
 ## 网盘 CK 绑定与影视资源
@@ -295,8 +296,8 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 ## 登录限流 / 邮件找回密码 / 转存与直链播放
 
-- **登录限流**：`backend/src/routes/auth.rs` 的 `check_login_rate_limit` 统计同一来源 IP（优先取 `x-forwarded-for`，其次 `x-real-ip`）在窗口内的 `auth.login_failed` 审计记录，达到 `LOGIN_RATE_LIMIT_MAX`（默认 5）后返回 **429**「登录失败次数过多，请 N 分钟后再试」，窗口由 `LOGIN_RATE_LIMIT_WINDOW_SECS`（默认 600 秒）控制。复用审计表、无需额外存储；部署在反向代理后请确保代理正确设置 `x-forwarded-for`。
-- **真实邮件找回密码**：配置 `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD`（可选 `SMTP_PORT` 默认 465、`SMTP_TLS=tls|starttls|none`、`SMTP_FROM`、`APP_BASE_URL`）后，`POST /api/auth/forgot-password` 通过 `lettre`（Tokio + Rustls）发送包含 30 分钟一次性重置令牌的邮件，响应不再回显令牌；发送失败返回 502。未配置 SMTP 时保持开发回退：令牌写入日志，开发模式默认随响应返回（`EXPOSE_RESET_TOKEN=true`）。
+- **登录限流**：`backend/src/routes/auth.rs` 的 `check_login_rate_limit` 统计同一来源 IP 在窗口内的 `auth.login_failed` 审计记录，达到 `LOGIN_RATE_LIMIT_MAX`（默认 5）后返回 **429**「登录失败次数过多，请 N 分钟后再试」，窗口由 `LOGIN_RATE_LIMIT_WINDOW_SECS`（默认 600 秒）控制。来源 IP 默认取 TCP 对端地址（`ConnectInfo`）；仅在 `TRUST_PROXY_HEADERS=true`（开发/测试默认启用，生产默认关闭）时采信 `x-forwarded-for` 第一段。复用审计表、无需额外存储；位于反向代理后请在 `.env` 开启 `TRUST_PROXY_HEADERS=true` 并确保代理覆盖 `x-forwarded-for`。
+- **真实邮件找回密码**：配置 `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD`（可选 `SMTP_PORT` 默认 465、`SMTP_TLS=tls|starttls|none`、`SMTP_FROM`、`APP_BASE_URL`）后，`POST /api/auth/forgot-password` 通过 `lettre`（Tokio + Rustls）发送包含 30 分钟一次性重置令牌的邮件，响应不再回显令牌；发送失败只记录服务端日志并作废该令牌，响应与邮箱不存在时完全一致（防枚举），申请本身按 IP 复用登录限流配置限流。未配置 SMTP 时保持开发回退：令牌写入日志，开发模式默认随响应返回（`EXPOSE_RESET_TOKEN=true`）。`POST /api/auth/reset-password` 在事务内原子消费令牌并校验账号仍为启用状态（并发提交同一令牌只有一个成功，被禁用账号无法重置）。
 - **转存到本人网盘**：`POST /api/media/{id}/transfer` 使用当前用户自己的 CK（解密后仅在内存中使用）调用 `cloud_transfer.rs::transfer_share`，把分享链接转存到用户本人网盘，并在 `user_media_receipts` 记录 `remote_file_id`（115 为新文件 fid；123 为新 FileId）、`remote_name`、`remote_pickcode`（115 取直链用的 pickcode）、`transferred_at`，状态置为 `received`；响应包含 `remote_file_id / remote_name / remote_pickcode`。
 - **直链播放**：`POST /api/media/{id}/play` 要求已转存（receipt 有 `remote_file_id` 且未清理），调用 `play_url` 换取临时播放/下载直链并返回 `{ url, provider, expires_hint, mock }`；过期或接口字段变化时返回 502 明确错误。前端「影视资源」卡片在转存后显示「播放」按钮。
 - **看完清理会删用户自己的网盘副本**：`POST /api/media/{id}/cleanup` 在标记已看完后，若该用户曾转存（`remote_file_id` 非空），先调用 `delete_file` 删除**用户本人网盘**中的副本（只用当前用户 CK；未绑 CK 会提示先绑定），再更新本人 receipt 为 `cleaned`；绝不会删除管理员资源、管理员网盘或其他用户数据，响应包含 `remote_deleted`。
