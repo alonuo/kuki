@@ -50,8 +50,6 @@ pub struct StrmPlayItem {
     pub share_state: String,
     /// 分享创建失败原因（空串表示无错误）
     pub share_error: String,
-    /// 分享方式：share=自动分享（默认）/ direct=管理员源盘直出（极端降级）
-    pub share_mode: String,
     /// 当前用户在该 STRM 上的网盘副本状态（received / watched / cleaned；未转存为 null）
     pub receipt_status: Option<String>,
 }
@@ -233,8 +231,6 @@ pub struct StrmSource {
     pub share_error: String,
     pub share_attempts: i32,
     pub share_next_retry_at: Option<DateTime<Utc>>,
-    /// 分享方式：share=自动创建分享（默认），direct=管理员源盘直出（极端降级）
-    pub share_mode: String,
 }
 
 pub async fn load_strm_source(
@@ -254,10 +250,9 @@ pub async fn load_strm_source(
         String,
         i32,
         Option<DateTime<Utc>>,
-        String,
     )> = sqlx::query_as(
         "SELECT f.title, f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, m.created_by, \
-                f.share_state, f.share_error, f.share_attempts, f.share_next_retry_at, f.share_mode \
+                f.share_state, f.share_error, f.share_attempts, f.share_next_retry_at \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
          JOIN cloud_mounts m ON m.id = j.mount_id \
@@ -280,7 +275,6 @@ pub async fn load_strm_source(
             share_error,
             share_attempts,
             share_next_retry_at,
-            share_mode,
         )| StrmSource {
             title,
             remote_name,
@@ -294,7 +288,6 @@ pub async fn load_strm_source(
             share_error,
             share_attempts,
             share_next_retry_at,
-            share_mode,
         },
     ))
 }
@@ -379,13 +372,14 @@ pub async fn mark_strm_receipt_status(
     Ok(res.rows_affected() > 0)
 }
 
-/// 分享创建失败后的冷却秒数（递进退避，避免频繁打网盘接口触发风控）。
+/// 分享创建失败后的冷却秒数（长退避：尽量少打网盘分享接口，避免反复失败影响管理员账号）。
 pub fn share_backoff_secs(attempts: i32) -> i64 {
     match attempts {
-        1 => 15,
-        2 => 30,
-        3 => 60,
-        _ => 300,
+        1 => 30,
+        2 => 120,
+        3 => 600,
+        4 => 3600,
+        _ => 21600,
     }
 }
 
@@ -408,26 +402,24 @@ pub async fn mark_share_ready(
     Ok(())
 }
 
-/// 标记分享创建失败：记录原因与重试冷却时间；连续失败达到阈值（3 次）或 `fallback_direct` 时降级为管理员源盘直出。
+/// 标记分享创建失败：记录原因与退避冷却时间。
+/// 只更新本地数据库（不改动管理员网盘的 CK、文件或已有分享），不降级走管理员流量。
 pub async fn mark_share_failed(
     pool: &PgPool,
     strm_file_id: i64,
     error: &str,
     attempts: i32,
     retry_after_secs: i64,
-    fallback_direct: bool,
 ) -> Result<(), ApiError> {
     let error_short: String = error.chars().take(500).collect();
     sqlx::query(
         "UPDATE strm_files SET share_state = 'failed', share_error = $1, share_attempts = $2, share_checked_at = now(), \
-         share_next_retry_at = CASE WHEN $3 > 0 THEN now() + make_interval(secs => $3::double precision) ELSE NULL END, \
-         share_mode = CASE WHEN $4 THEN 'direct' ELSE share_mode END \
-         WHERE id = $5",
+         share_next_retry_at = CASE WHEN $3 > 0 THEN now() + make_interval(secs => $3::double precision) ELSE NULL END \
+         WHERE id = $4",
     )
     .bind(error_short)
     .bind(attempts)
     .bind(retry_after_secs)
-    .bind(fallback_direct)
     .bind(strm_file_id)
     .execute(pool)
     .await?;
@@ -435,7 +427,8 @@ pub async fn mark_share_failed(
 }
 
 /// 标记分享已创建但尚未生效：保留缓存链接，冷却后沿用同一分享重试；
-/// 多次（5 次）仍不可用则清空缓存并标为 failed，让后续重建分享。
+/// 多次（5 次）仍不可用则清空本地缓存、标为 failed 并进入较长冷却，让后续重新创建分享。
+/// 只更新本地数据库，绝不取消或删除管理员网盘里已有的分享。
 pub async fn mark_share_pending(
     pool: &PgPool,
     strm_file_id: i64,
@@ -449,7 +442,9 @@ pub async fn mark_share_pending(
          share_url = CASE WHEN share_attempts + 1 >= 5 THEN '' ELSE share_url END, \
          access_code = CASE WHEN share_attempts + 1 >= 5 THEN '' ELSE access_code END, \
          share_error = $1, share_attempts = share_attempts + 1, share_checked_at = now(), \
-         share_next_retry_at = now() + make_interval(secs => $2::double precision) \
+         share_next_retry_at = CASE WHEN share_attempts + 1 >= 5 \
+             THEN now() + make_interval(secs => 600) \
+             ELSE now() + make_interval(secs => $2::double precision) END \
          WHERE id = $3",
     )
     .bind(error_short)
@@ -460,34 +455,10 @@ pub async fn mark_share_pending(
     Ok(())
 }
 
-/// 管理员切换某条 STRM 的分享方式：share（自动分享，默认）/ direct（管理员源盘直出，极端降级）。
-pub async fn set_share_mode(
-    pool: &PgPool,
-    strm_file_id: i64,
-    mode: &str,
-) -> Result<bool, ApiError> {
-    let res = if mode == "direct" {
-        sqlx::query(
-            "UPDATE strm_files SET share_mode = 'direct', share_checked_at = now() WHERE id = $1",
-        )
-        .bind(strm_file_id)
-        .execute(pool)
-        .await?
-    } else {
-        sqlx::query(
-            "UPDATE strm_files SET share_mode = 'share', \
-             share_state = CASE WHEN share_url <> '' THEN 'ready' ELSE 'none' END, \
-             share_error = '', share_attempts = 0, share_next_retry_at = NULL, share_checked_at = now() WHERE id = $1",
-        )
-        .bind(strm_file_id)
-        .execute(pool)
-        .await?
-    };
-    Ok(res.rows_affected() > 0)
-}
-
 /// 预热某个同步任务的分享链接（刮削 / 同步完成后调用，也可由管理员手动触发）：
-/// 只为「自动分享模式 + 尚无可用分享缓存 + 不在冷却期」的记录创建分享，已就绪的记录不会重复创建。
+/// 只为「尚无可用分享缓存 + 不在冷却期」的记录创建分享，已就绪的记录不会重复创建。
+/// 失败只记录原因并进入退避冷却（不降级、不改动管理员网盘），避免频繁请求影响管理员账号。
+/// `force=true`（管理员手动触发）时忽略冷却时间但仍跳过已就绪记录。
 /// 返回 (成功数, 失败数)。
 pub async fn prewarm_job_shares(
     pool: &PgPool,
@@ -495,19 +466,21 @@ pub async fn prewarm_job_shares(
     mock: bool,
     job_id: i64,
     limit: i64,
+    force: bool,
 ) -> (i64, i64) {
     let rows: Vec<(i64, String, String, String, String, Option<i64>, i32)> = match sqlx::query_as(
         "SELECT f.id, f.remote_name, f.remote_file_id, f.remote_pickcode, m.provider, m.created_by, f.share_attempts \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
          JOIN cloud_mounts m ON m.id = j.mount_id \
-         WHERE f.job_id = $1 AND f.share_mode = 'share' \
+         WHERE f.job_id = $1 \
            AND (f.share_url = '' OR f.share_state = 'failed') \
-           AND (f.share_next_retry_at IS NULL OR f.share_next_retry_at <= now()) \
+           AND ($3 OR f.share_next_retry_at IS NULL OR f.share_next_retry_at <= now()) \
          ORDER BY f.id LIMIT $2",
     )
     .bind(job_id)
     .bind(limit.clamp(1, 200))
+    .bind(force)
     .fetch_all(pool)
     .await
     {
@@ -523,13 +496,13 @@ pub async fn prewarm_job_shares(
         std::collections::HashMap::new();
     for (id, remote_name, remote_file_id, remote_pickcode, provider, owner, attempts) in rows {
         let Some(owner_id) = owner else {
+            let next = attempts + 1;
             let _ = mark_share_failed(
                 pool,
                 id,
                 "STRM 挂载未记录所属管理员账号，无法自动创建分享",
-                attempts + 1,
-                0,
-                true,
+                next,
+                share_backoff_secs(next),
             )
             .await;
             failed += 1;
@@ -555,7 +528,7 @@ pub async fn prewarm_job_shares(
         let Some(plain) = cookie_plain else {
             let msg = format!("挂载所属管理员未绑定 {provider} 网盘 CK");
             let next = attempts + 1;
-            let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next), next >= 3).await;
+            let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next)).await;
             failed += 1;
             continue;
         };
@@ -576,12 +549,12 @@ pub async fn prewarm_job_shares(
             Err(e) => {
                 let msg = e.user_message().to_string();
                 let next = attempts + 1;
-                let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next), next >= 3).await;
+                let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next)).await;
                 failed += 1;
             }
         }
         if !mock {
-            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         }
     }
     (ok, failed)
@@ -600,5 +573,14 @@ mod tests {
         assert_eq!(classify_client("VLC/3.0.20"), "VLC");
         assert_eq!(classify_client(""), "未知");
         assert_eq!(classify_client("curl/8.5"), "其他");
+    }
+
+    #[test]
+    fn share_backoff_grows_and_caps() {
+        assert_eq!(share_backoff_secs(1), 30);
+        assert_eq!(share_backoff_secs(2), 120);
+        assert_eq!(share_backoff_secs(3), 600);
+        assert_eq!(share_backoff_secs(4), 3600);
+        assert_eq!(share_backoff_secs(9), 21600);
     }
 }

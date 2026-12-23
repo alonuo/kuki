@@ -237,7 +237,6 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | POST | `/api/play/strm/{strm_file_id}/watched` | `media:read` | 标记已看完（只更新当前用户自己的网盘副本收据） |
 | POST | `/api/play/strm/{strm_file_id}/cleanup` | `media:read` | 看完清理：只删除当前用户自己网盘里的副本（管理员源文件保持不动），审计 `play.strm_cleanup` |
 | POST | `/api/strm/jobs/{id}/prewarm` | `strm:manage` | 手动预热该任务下 STRM 记录的分享链接（已就绪的不重复创建），审计 `strm.prewarm_share` |
-| PUT | `/api/strm/files/{strm_file_id}/share-mode` | `strm:manage` | 切换分享方式：`share`（自动分享）/ `direct`（管理员源盘直出，极端降级），审计 `strm.share_mode` |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -432,11 +431,11 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **相关接口**：`GET /api/play/strm`（当前用户的 STRM 播放地址、分享是否已缓存、用户副本状态）、`POST /api/play/key/rotate`、`POST /api/play/strm/{strm_file_id}/watched`、`POST /api/play/strm/{strm_file_id}/cleanup`、`GET /api/play/records?limit=`、`GET /api/play/u/{play_key}/strm/{strm_file_id}`（公开免登录 302 播放）。
 - **注意**：`create_share` 走的是 115 / 123 网页端接口（非官方开放平台），官方改版时可能失效并返回明确错误（此时可手工在网盘里创建分享后由管理员处理）；CI 使用 `CLOUD_DRIVER_MOCK=true` 验证完整流程。
 
-### 分享预热 / 分享状态机 / 极端降级直出（迁移 `0015_share_state.sql`）
+### 分享预热 / 分享状态机（迁移 `0015_share_state.sql`、`0016_drop_direct_mode.sql`）
 
-- **刮削/同步时预热分享（不重复）**：每次 STRM 同步 / 刮削完成后自动调用 `playback::prewarm_job_shares`，为新出现或尚未就绪的记录（`share_mode='share'` 且没有可用分享缓存、不在冷却期）用挂载所属管理员的 CK 自动创建分享并写入 `share_state='ready'`；已就绪（已有可用分享缓存）的记录不会重复创建分享。管理员也可手动触发 `POST /api/strm/jobs/{id}/prewarm`。
+- **刮削/同步时预热分享（不重复）**：每次 STRM 同步 / 刮削完成后自动调用 `playback::prewarm_job_shares`，为新出现或尚未就绪的记录（没有可用分享缓存、不在冷却期）用挂载所属管理员的 CK 自动创建分享并写入 `share_state='ready'`；已就绪（已有可用分享缓存）的记录不会重复创建分享。管理员也可手动触发 `POST /api/strm/jobs/{id}/prewarm`（忽略冷却时间重试失败项，但仍跳过已就绪项，逐条限速 1.5 秒）。
 - **新旧资源替换**：同步以新扫描为准删除已不存在的旧 `strm_files` 记录（其分享缓存/用户副本收据随之级联清理），新资源作为新记录重新预热分享；重新同步已有记录时按 `(job_id, remote_file_id)` 原地 upsert，记录 id、分享缓存与用户收据保持不变。
-- **分享状态机**：`strm_files.share_state`（`none / pending / ready / failed`）、`share_error`、`share_attempts`、`share_next_retry_at`、`share_checked_at`。播放时 ready 直接复用；pending（分享已建但尚未生效）与 failed（创建失败）在冷却期内返回 **503 + `Retry-After`**（播放器会自动稍后重试），冷却结束后自动重试；失败冷却按 15s → 30s → 60s → 300s 递进退避；转存时遇到「分享尚未生效」类错误会在服务端最多等待约 6 秒（4 次 × 1.5s）重试，仍不可用则标记 pending 并返回 503；连续 5 次仍不可用会清空分享缓存重新创建。
-- **极端降级：管理员源盘直出 302**：连续 3 次创建分享失败会**自动降级**为 `share_mode='direct'`；管理员也可通过 `PUT /api/strm/files/{strm_file_id}/share-mode`（`{"mode":"direct"|"share"}`，需 `strm:manage`）手工切换。direct 模式下播放时用挂载所属管理员的 CK 直接换取管理员网盘源文件直链并 302：**不创建分享、不在任何用户网盘产生数据**，流量走管理员网盘账号；此模式不生成用户副本收据，`/watched`、`/cleanup` 返回 400。切回 `share` 会重置分享状态（保留已有缓存则直接视为 ready）。
-- **审计动作**：`strm.prewarm_share`（手动预热）、`strm.share_mode`（切换分享方式）；`play.strm_cleanup`（看完清理）。
-- **相关接口**：`POST /api/strm/jobs/{id}/prewarm`（手动预热，返回 `{ok, prewarmed, failed}`）、`PUT /api/strm/files/{strm_file_id}/share-mode`；`GET /api/play/strm` 的条目新增 `share_state / share_error / share_mode` 字段供前端展示。
+- **分享状态机**：`strm_files.share_state`（`none / pending / ready / failed`）、`share_error`、`share_attempts`、`share_next_retry_at`、`share_checked_at`。播放时 ready 直接复用；pending（分享已建但尚未生效）与 failed（创建失败）在冷却期内直接返回 **503 + `Retry-After`**（不再请求网盘，播放器会自动稍后重试），冷却结束后才重试；失败冷却按 30s → 120s → 600s → 3600s → 21600s 长退避；转存时遇到「分享尚未生效」类错误会在服务端最多等待约 6 秒（4 次 × 1.5s）重试，仍不可用则标记 pending 并返回 503；连续 5 次仍不可用会清空本地分享缓存并冷却 600s 后重建分享。
+- **分享失败不影响管理员账户**：分享创建失败只记录到面板本地数据库（`share_error` / 冷却时间），**不改动管理员的 CK、不删除或取消管理员网盘里已有的文件与分享**；**不降级走管理员流量**（不存在「管理员源盘直出」模式）；失败期间所有自动重试都受冷却时间约束（冷却内播放直接返回 503，不会触发任何网盘接口请求），同步预热每次最多 20 条且逐条限速 1.5 秒，避免反复失败触发风控。
+- **审计动作**：`strm.prewarm_share`（手动预热）；`play.strm_cleanup`（看完清理）。
+- **相关接口**：`POST /api/strm/jobs/{id}/prewarm`（手动预热，返回 `{ok, prewarmed, failed}`）；`GET /api/play/strm` 的条目新增 `share_state / share_error` 字段供前端展示。

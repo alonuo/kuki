@@ -1015,35 +1015,11 @@ expect_eq "$(echo "$prewarm" | jq -r .failed)" "0" "manual prewarm has no failur
 code=$(status_code "$PJAR" POST "/api/strm/jobs/$PJOB_ID/prewarm" '{}')
 expect_eq "$code" "403" "regular user cannot prewarm shares"
 
-# 极端降级：无法分享的条目可切换为「管理员源盘直出」（不建分享、不在用户网盘产生数据，流量走管理员网盘账号）
-mode=$(post_json "$ADMIN_JAR" PUT "/api/strm/files/$STRM_OTHER_ID/share-mode" '{"mode":"direct"}')
-expect_eq "$(echo "$mode" | jq -r .share_mode)" "direct" "admin switches strm item to direct source mode"
-code=$(status_code "$PJAR" PUT "/api/strm/files/$STRM_OTHER_ID/share-mode" '{"mode":"direct"}')
-expect_eq "$code" "403" "regular user cannot switch share mode"
-code=$(status_code "$ADMIN_JAR" PUT "/api/strm/files/$STRM_OTHER_ID/share-mode" '{"mode":"bogus"}')
-expect_eq "$code" "400" "invalid share mode rejected"
-splay5=$(api "$PJAR" GET /api/play/strm)
-expect_eq "$(echo "$splay5" | jq -r --argjson sid "$STRM_OTHER_ID" '[.items[] | select(.strm_file_id==$sid)][0].share_mode')" "direct" "strm list reports direct share mode"
-outd=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -A 'Infuse/7.6' "$BASE/api/play/u/$PLAY_KEY/strm/$STRM_OTHER_ID")
-code="${outd%% *}"
-loc="${outd#* }"
-expect_eq "$code" "302" "direct source mode redirects (302) without share"
-echo "$loc" | grep -q "mock.cdn.local" && echo "OK: direct source mode redirects to admin cloud direct link" || { echo "FAIL: unexpected direct redirect '$loc'"; exit 1; }
-drec=$(api "$PJAR" GET /api/play/records)
-expect_eq "$(echo "$drec" | jq -r '.items[0].detail | contains("源盘直出")')" "true" "direct source play recorded"
-expect_eq "$(echo "$drec" | jq -r '.items[0].strm_file_id')" "$STRM_OTHER_ID" "direct source play links other strm item"
-splay6=$(api "$PJAR" GET /api/play/strm)
-expect_eq "$(echo "$splay6" | jq -r --argjson sid "$STRM_OTHER_ID" '[.items[] | select(.strm_file_id==$sid)][0].receipt_status // "none"')" "none" "direct source mode creates no user cloud copy"
-code=$(status_code "$PJAR" POST "/api/play/strm/$STRM_OTHER_ID/cleanup" '{}')
-expect_eq "$code" "400" "cleanup rejected in direct source mode (no user copy)"
-modeback=$(post_json "$ADMIN_JAR" PUT "/api/strm/files/$STRM_OTHER_ID/share-mode" '{"mode":"share"}')
-expect_eq "$(echo "$modeback" | jq -r .share_mode)" "share" "admin switches strm item back to share mode"
-
 # 修改用户信息（改名）→ 播放记录用户名同步更新；.strm 文件不变
 updp=$(post_json "$ADMIN_JAR" PATCH "/api/users/$PUSER_ID" '{"username":"player_v"}')
 expect_eq "$(echo "$updp" | jq -r .username)" "player_v" "admin renames player user"
 expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r --argjson uid "$PUSER_ID" '[.items[] | select(.user_id==$uid) | .username] | unique | join(",")')" "player_v" "play records username updated after rename"
-expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r '[.items[] | select(.username=="player_v")] | length')" "5" "all renamed user records updated"
+expect_eq "$(api "$ADMIN_JAR" GET /api/play/records | jq -r '[.items[] | select(.username=="player_v")] | length')" "4" "all renamed user records updated"
 expect_eq "$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')" "$hash_before" "strm files unchanged after user rename"
 
 # 删除用户 → 播放记录与用户副本收据随数据库级联删除；磁盘 .strm 文件与管理员侧 STRM 记录保持不变
@@ -1098,6 +1074,4 @@ echo "$audit2_items" | jq -e 'select(.action == "play.strm_cleanup")' >/dev/null
 echo "OK: audit has play.strm_cleanup"
 echo "$audit2_items" | jq -e 'select(.action == "strm.prewarm_share")' >/dev/null || { echo "FAIL: audit missing action strm.prewarm_share"; exit 1; }
 echo "OK: audit has strm.prewarm_share"
-echo "$audit2_items" | jq -e 'select(.action == "strm.share_mode")' >/dev/null || { echo "FAIL: audit missing action strm.share_mode"; exit 1; }
-echo "OK: audit has strm.share_mode"
 echo "ALL SMOKE TESTS PASSED"

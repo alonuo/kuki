@@ -530,8 +530,6 @@ pub struct StrmPlayItemDto {
     pub share_state: String,
     /// 分享创建失败原因（空串表示无错误）
     pub share_error: String,
-    /// 分享方式：share=自动分享（默认）/ direct=管理员源盘直出（极端降级）
-    pub share_mode: String,
     /// 当前用户在该 STRM 上的网盘副本状态（received / watched / cleaned；未转存为 null）
     pub receipt_status: Option<String>,
 }

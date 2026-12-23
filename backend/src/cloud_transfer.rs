@@ -1386,6 +1386,15 @@ mod tests {
         assert!(is_state_ok(&json!({})));
     }
 
+    #[test]
+    fn share_pending_errors_are_classified() {
+        assert!(is_share_pending_error("115 分享不可用或提取码错误：未知错误"));
+        assert!(is_share_pending_error("123 分享内容为空或接口字段已调整，无法转存"));
+        assert!(is_share_pending_error("115 分享已失效"));
+        assert!(!is_share_pending_error("115 下载直链接口返回 HTTP 403"));
+        assert!(!is_share_pending_error("Cookie 已失效"));
+    }
+
     #[tokio::test]
     async fn mock_create_share_is_deterministic() {
         let a = create_share(true, "115", "UID=1", "f_movie_1", "", "流浪地球.mkv")

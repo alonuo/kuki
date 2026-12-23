@@ -1238,6 +1238,7 @@ async fn run_sync(
         state.config.cloud_driver_mock,
         job.id,
         20,
+        false,
     )
     .await;
     if prewarmed > 0 || prewarm_failed > 0 {
