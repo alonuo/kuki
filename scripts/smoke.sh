@@ -930,9 +930,11 @@ expect_eq "$(echo "$pmedia" | jq -r .provider)" "115" "admin publishes 115 media
 
 # 播放器免登录访问用户 STRM 播放地址 → 用用户自己的网盘 CK 自动转存分享链接并 302 跳转
 PLAY_URL1="$BASE/api/play/u/$PLAY_KEY/strm/$STRM_ITEM_ID"
-code=$(curl -s -o /dev/null -w '%{http_code}' -A 'Infuse/7.6' "$PLAY_URL1")
+# 单次请求同时取状态码与跳转地址（每次请求都会写一条播放记录，避免重复计数）
+out1=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -A 'Infuse/7.6' "$PLAY_URL1")
+code="${out1%% *}"
+loc="${out1#* }"
 expect_eq "$code" "302" "strm play url redirects (302) without login"
-loc=$(curl -s -o /dev/null -w '%{redirect_url}' -A 'Infuse/7.6' "$PLAY_URL1")
 echo "$loc" | grep -q "mock.cdn.local" && echo "OK: strm play redirects to user cloud direct link" || { echo "FAIL: unexpected redirect '$loc'"; exit 1; }
 expect_eq "$(cd "$PLAY_LOCAL" && find . -type f -name '*.strm' | sort | xargs sha256sum | sha256sum | awk '{print $1}')" "$hash_before" "playback never touches strm files on disk"
 
