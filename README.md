@@ -431,7 +431,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **相关接口**：`GET /api/play/strm`（当前用户的 STRM 播放地址、分享是否已缓存、用户副本状态）、`POST /api/play/key/rotate`、`POST /api/play/strm/{strm_file_id}/watched`、`POST /api/play/strm/{strm_file_id}/cleanup`、`GET /api/play/records?limit=`、`GET /api/play/u/{play_key}/strm/{strm_file_id}`（公开免登录 302 播放）。
 - **注意**：`create_share` 走的是 115 / 123 网页端接口（非官方开放平台），官方改版时可能失效并返回明确错误（此时可手工在网盘里创建分享后由管理员处理）；CI 使用 `CLOUD_DRIVER_MOCK=true` 验证完整流程。
 
-### 分享预热 / 分享状态机（迁移 `0015_share_state.sql`、`0016_drop_direct_mode.sql`）
+### 分享预热 / 分享状态机（迁移 `0015_share_state.sql`、`0016_drop_direct_mode.sql`、`0017_share_checked_at.sql`）
 
 - **刮削/同步时预热分享（不重复）**：每次 STRM 同步 / 刮削完成后自动调用 `playback::prewarm_job_shares`，为新出现或尚未就绪的记录（没有可用分享缓存、不在冷却期）用挂载所属管理员的 CK 自动创建分享并写入 `share_state='ready'`；已就绪（已有可用分享缓存）的记录不会重复创建分享。管理员也可手动触发 `POST /api/strm/jobs/{id}/prewarm`（忽略冷却时间重试失败项，但仍跳过已就绪项，逐条限速 1.5 秒）。
 - **新旧资源替换**：同步以新扫描为准删除已不存在的旧 `strm_files` 记录（其分享缓存/用户副本收据随之级联清理），新资源作为新记录重新预热分享；重新同步已有记录时按 `(job_id, remote_file_id)` 原地 upsert，记录 id、分享缓存与用户收据保持不变。
@@ -439,3 +439,5 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **分享失败不影响管理员账户**：分享创建失败只记录到面板本地数据库（`share_error` / 冷却时间），**不改动管理员的 CK、不删除或取消管理员网盘里已有的文件与分享**；**不降级走管理员流量**（不存在「管理员源盘直出」模式）；失败期间所有自动重试都受冷却时间约束（冷却内播放直接返回 503，不会触发任何网盘接口请求），同步预热每次最多 20 条且逐条限速 1.5 秒，避免反复失败触发风控。
 - **审计动作**：`strm.prewarm_share`（手动预热）；`play.strm_cleanup`（看完清理）。
 - **相关接口**：`POST /api/strm/jobs/{id}/prewarm`（手动预热，返回 `{ok, prewarmed, failed}`）；`GET /api/play/strm` 的条目新增 `share_state / share_error` 字段供前端展示。
+- **并发与稳定性加固**：分享创建与用户转存都用条件更新 / 占位收据做**原子抢占**（并发播放或预热同时到达时只有一个请求调用网盘接口或执行转存，避免重复创建管理员分享和转存出多份无法清理的用户副本）；**已有可用副本的用户**播放时直接复用副本返回 302，不再受分享冷却影响；同步写盘瞬时失败时保留既有旧记录（不会误删记录并级联清掉分享缓存与用户收据）；创建 / 修改同步任务时校验本地目录不得与其他任务相同或互为父子目录（避免互相清理 `.strm` 文件）；分享创建统一以 `COALESCE(strm_jobs.created_by, cloud_mounts.created_by)` 为所属管理员；失败状态写入排查日志（不再静默吞错）；`Retry-After` 上限放宽到 21600 秒与最长退避一致；清理时额外校验收据的网盘类型与 STRM 记录一致。
+- **升级补列**：迁移 `0017_share_checked_at.sql` 补齐 `strm_files.share_checked_at`（早期 0015 遗漏）。

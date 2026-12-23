@@ -167,6 +167,31 @@ pub async fn list_jobs(
     Ok(Json(out))
 }
 
+/// 校验本地目录不与其它 STRM 任务重叠（相同目录或互为父子目录时，同步/删除任务会误删对方生成的 .strm 文件）。
+async fn ensure_local_dir_unique(
+    pool: &sqlx::PgPool,
+    local_dir: &str,
+    exclude_job_id: Option<i64>,
+) -> Result<(), ApiError> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, name, local_dir FROM strm_jobs WHERE ($1::bigint IS NULL OR id <> $1)",
+    )
+    .bind(exclude_job_id)
+    .fetch_all(pool)
+    .await?;
+    let d = local_dir.trim_matches('/');
+    for (other_id, other_name, other_dir) in rows {
+        let o = other_dir.trim_matches('/');
+        if o == d || d.starts_with(&format!("{o}/")) || o.starts_with(&format!("{d}/")) {
+            return Err(ApiError::conflict(format!(
+                "本地目录 {local_dir} 与已有任务「{other_name}」(#{}）的目录 {other_dir} 重叠（相同或父子目录），会导致互相清理 .strm 文件，请改用互不重叠的目录",
+                other_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub async fn create_job(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -177,6 +202,7 @@ pub async fn create_job(
 
     let name = clean_name(&body.name)?;
     let local_dir = strm::validate_local_dir(&body.local_dir)?;
+    ensure_local_dir_unique(&state.pool, &local_dir, None).await?;
     strm::validate_schedule(
         &body.schedule_mode,
         body.schedule_hour,
@@ -251,6 +277,7 @@ pub async fn update_job(
         Some(v) => strm::validate_local_dir(&v)?,
         None => job.local_dir,
     };
+    ensure_local_dir_unique(&state.pool, &local_dir, Some(id)).await?;
     let scrape_tmdb = body.scrape_tmdb.unwrap_or(job.scrape_tmdb);
     let schedule_mode = body.schedule_mode.unwrap_or(job.schedule_mode);
     let schedule_hour = body.schedule_hour.unwrap_or(job.schedule_hour);

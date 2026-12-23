@@ -952,12 +952,12 @@ async fn run_sync(
                         if let Some(parent) = abs.parent() {
                             let _ = tokio::fs::create_dir_all(parent).await;
                         }
-                        if tokio::fs::write(&abs, format!("{}\n", old.target_url))
-                            .await
-                            .is_err()
+                        if let Err(e) =
+                            tokio::fs::write(&abs, format!("{}\n", old.target_url)).await
                         {
+                            // 写盘瞬时失败：仍保留旧记录（避免旧记录被删而级联清掉分享缓存与用户副本收据）
+                            tracing::warn!("strm 重写失败，保留旧记录 {}：{e}", abs.display());
                             failed += 1;
-                            continue;
                         }
                     }
                     new_rows.push(StrmRecord {
@@ -1107,14 +1107,34 @@ async fn run_sync(
             failed += 1;
             continue;
         };
+        let mut write_ok = true;
         if let Err(e) = tokio::fs::create_dir_all(parent).await {
             tracing::warn!("strm 创建目录失败 {}：{e}", parent.display());
-            failed += 1;
-            continue;
-        }
-        if let Err(e) = tokio::fs::write(&abs, format!("{target_url}\n")).await {
+            write_ok = false;
+        } else if let Err(e) = tokio::fs::write(&abs, format!("{target_url}\n")).await {
             tracing::warn!("strm 写入失败 {}：{e}", abs.display());
+            write_ok = false;
+        }
+        if !write_ok {
             failed += 1;
+            // 写盘瞬时失败：保留已有旧记录（若丢弃该文件，随后会删除旧记录并级联清掉分享缓存与用户副本收据）
+            if let Some(old) = old_map.get(&f.id) {
+                if !old.target_url.is_empty() {
+                    new_rows.push(StrmRecord {
+                        remote_file_id: f.id.clone(),
+                        remote_pickcode: f.pickcode.clone(),
+                        remote_name: f.name.clone(),
+                        local_rel_path: rel,
+                        target_url: old.target_url.clone(),
+                        media_type: old.media_type.clone(),
+                        tmdb_id: old.tmdb_id,
+                        title: old.title.clone(),
+                        year: old.year.clone(),
+                        file_size: old.file_size,
+                        media_id: old.media_id,
+                    });
+                }
+            }
             continue;
         }
         generated += 1;
@@ -1218,9 +1238,26 @@ async fn run_sync(
         .await?;
         keep_remote_ids.push(r.remote_file_id.clone());
     }
-    // 仅删除本次扫描中已不存在的旧记录（其用户副本收据随之级联清理）
+    // 仅删除本次扫描中已不存在的旧记录（其用户副本收据随之级联清理；用户网盘里的旧副本不会被自动删除）
     for old in &old_rows {
         if !keep_remote_ids.iter().any(|id| id == &old.remote_file_id) {
+            let receipt_count: (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM strm_receipts r JOIN strm_files f ON f.id = r.strm_file_id \
+                 WHERE f.job_id = $1 AND f.remote_file_id = $2",
+            )
+            .bind(job.id)
+            .bind(&old.remote_file_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or((0,));
+            if receipt_count.0 > 0 {
+                tracing::warn!(
+                    job = %job.name,
+                    file = %old.remote_name,
+                    receipts = receipt_count.0,
+                    "旧 STRM 记录被删除：对应用户网盘副本将无法再通过面板清理（未触碰用户/管理员网盘数据）"
+                );
+            }
             sqlx::query("DELETE FROM strm_files WHERE job_id = $1 AND remote_file_id = $2")
                 .bind(job.id)
                 .bind(&old.remote_file_id)
@@ -1232,17 +1269,34 @@ async fn run_sync(
 
     // 刮削 / 同步完成后预热分享：为新出现或尚未就绪的 STRM 记录自动创建分享链接；
     // 已就绪（已有可用的分享缓存）的记录不会重复创建；新旧资源替换时旧记录已在上方删除、新记录按新资源分享。
-    let (prewarmed, prewarm_failed) = crate::playback::prewarm_job_shares(
-        &state.pool,
-        &state.config.ck_secret,
-        state.config.cloud_driver_mock,
-        job.id,
-        20,
-        false,
-    )
-    .await;
-    if prewarmed > 0 || prewarm_failed > 0 {
-        tracing::info!(job = %job.name, prewarmed, prewarm_failed, "STRM 分享预热完成");
+    // mock 模式无网络请求与限速，直接同步完成（保证测试确定性）；真实驱动在后台执行，避免阻塞同步 / 实时监测链路。
+    if state.config.cloud_driver_mock {
+        let (prewarmed, prewarm_failed) = crate::playback::prewarm_job_shares(
+            &state.pool,
+            &state.config.ck_secret,
+            true,
+            job.id,
+            20,
+            false,
+        )
+        .await;
+        if prewarmed > 0 || prewarm_failed > 0 {
+            tracing::info!(job = %job.name, prewarmed, prewarm_failed, "STRM 分享预热完成");
+        }
+    } else {
+        let pool = state.pool.clone();
+        let ck_secret = state.config.ck_secret.clone();
+        let job_id = job.id;
+        let job_name = job.name.clone();
+        tokio::spawn(async move {
+            let (prewarmed, prewarm_failed) = crate::playback::prewarm_job_shares(
+                &pool, &ck_secret, false, job_id, 20, false,
+            )
+            .await;
+            if prewarmed > 0 || prewarm_failed > 0 {
+                tracing::info!(job = %job_name, prewarmed, prewarm_failed, "STRM 分享预热完成");
+            }
+        });
     }
 
     let message = format!(

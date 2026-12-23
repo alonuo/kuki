@@ -334,7 +334,7 @@ async fn fetch_115_share_snap(
         };
         if !is_state_ok(&body) {
             return Err(ApiError::BadGateway(format!(
-                "115 分享不可用或提取码错误：{}",
+                "115 获取分享信息失败：{}",
                 api_message(&body, "未知错误")
             )));
         }

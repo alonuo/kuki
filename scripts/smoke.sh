@@ -898,6 +898,10 @@ PLAY_MOUNT_ID=$(echo "$pmount" | jq -r .id)
 expect_eq "$(echo "$pmount" | jq -r .status)" "mounted" "admin creates 115 mount for playback test"
 pjob_body=$(printf '{"name":"115 用户播放测试","mount_id":%s,"local_dir":"play","scrape_tmdb":false,"schedule_mode":"manual","realtime":false,"enabled":true}' "$PLAY_MOUNT_ID")
 pjob=$(post_json "$ADMIN_JAR" POST /api/strm/jobs "$pjob_body")
+# 本地目录与已有任务重叠（相同或父子目录）会被拒绝，避免同步/删除时互相清理 .strm 文件
+dup_body=$(printf '{"name":"重叠目录任务","mount_id":%s,"local_dir":"play/sub","scrape_tmdb":false,"schedule_mode":"manual","realtime":false,"enabled":true}' "$PLAY_MOUNT_ID")
+code=$(status_code "$ADMIN_JAR" POST /api/strm/jobs "$dup_body")
+expect_eq "$code" "409" "overlapping strm local_dir rejected"
 PJOB_ID=$(echo "$pjob" | jq -r .id)
 prun=$(post_json "$ADMIN_JAR" POST "/api/strm/jobs/$PJOB_ID/run" '{}')
 expect_eq "$(echo "$prun" | jq -r .generated)" "4" "playback strm job generates 4 strm files"

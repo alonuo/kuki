@@ -251,7 +251,8 @@ pub async fn load_strm_source(
         i32,
         Option<DateTime<Utc>>,
     )> = sqlx::query_as(
-        "SELECT f.title, f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, m.created_by, \
+        "SELECT f.title, f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, \
+                COALESCE(j.created_by, m.created_by), \
                 f.share_state, f.share_error, f.share_attempts, f.share_next_retry_at \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
@@ -414,12 +415,13 @@ pub async fn mark_share_failed(
     let error_short: String = error.chars().take(500).collect();
     sqlx::query(
         "UPDATE strm_files SET share_state = 'failed', share_error = $1, share_attempts = $2, share_checked_at = now(), \
-         share_next_retry_at = CASE WHEN $3 > 0 THEN now() + make_interval(secs => $3::double precision) ELSE NULL END \
+         share_next_retry_at = CASE WHEN $3::double precision > 0 \
+             THEN now() + make_interval(secs => $3::double precision) ELSE NULL END \
          WHERE id = $4",
     )
     .bind(error_short)
     .bind(attempts)
-    .bind(retry_after_secs)
+    .bind(retry_after_secs as f64)
     .bind(strm_file_id)
     .execute(pool)
     .await?;
@@ -448,15 +450,15 @@ pub async fn mark_share_pending(
          WHERE id = $3",
     )
     .bind(error_short)
-    .bind(retry_after_secs)
+    .bind(retry_after_secs as f64)
     .bind(strm_file_id)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// 预热某个同步任务的分享链接（刮削 / 同步完成后调用，也可由管理员手动触发）：
-/// 只为「尚无可用分享缓存 + 不在冷却期」的记录创建分享，已就绪的记录不会重复创建。
+/// 预热某个同步任务的分享链接（刮削 / 同步完成后后台调用，也可由管理员手动触发）：
+/// 只为「尚无可用分享缓存 + 不在冷却期」的记录创建分享；先原子抢占（claim），避免并发重复创建管理员分享。
 /// 失败只记录原因并进入退避冷却（不降级、不改动管理员网盘），避免频繁请求影响管理员账号。
 /// `force=true`（管理员手动触发）时忽略冷却时间但仍跳过已就绪记录。
 /// 返回 (成功数, 失败数)。
@@ -469,7 +471,8 @@ pub async fn prewarm_job_shares(
     force: bool,
 ) -> (i64, i64) {
     let rows: Vec<(i64, String, String, String, String, Option<i64>, i32)> = match sqlx::query_as(
-        "SELECT f.id, f.remote_name, f.remote_file_id, f.remote_pickcode, m.provider, m.created_by, f.share_attempts \
+        "SELECT f.id, f.remote_name, f.remote_file_id, f.remote_pickcode, m.provider, \
+                COALESCE(j.created_by, m.created_by), f.share_attempts \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
          JOIN cloud_mounts m ON m.id = j.mount_id \
@@ -495,16 +498,28 @@ pub async fn prewarm_job_shares(
     let mut owner_cookies: std::collections::HashMap<(i64, String), Option<String>> =
         std::collections::HashMap::new();
     for (id, remote_name, remote_file_id, remote_pickcode, provider, owner, attempts) in rows {
+        // 原子抢占：只有抢到的请求才去调用网盘分享接口，避免并发/重入重复创建分享
+        match claim_strm_share(pool, id, force).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::warn!("抢占 STRM 分享预热失败 #{id}：{e}");
+                continue;
+            }
+        }
         let Some(owner_id) = owner else {
             let next = attempts + 1;
-            let _ = mark_share_failed(
+            if let Err(e) = mark_share_failed(
                 pool,
                 id,
                 "STRM 挂载未记录所属管理员账号，无法自动创建分享",
                 next,
                 share_backoff_secs(next),
             )
-            .await;
+            .await
+            {
+                tracing::warn!("写入 STRM 分享失败状态出错 #{id}：{e}");
+            }
             failed += 1;
             continue;
         };
@@ -528,7 +543,10 @@ pub async fn prewarm_job_shares(
         let Some(plain) = cookie_plain else {
             let msg = format!("挂载所属管理员未绑定 {provider} 网盘 CK");
             let next = attempts + 1;
-            let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next)).await;
+            if let Err(e) = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next)).await
+            {
+                tracing::warn!("写入 STRM 分享失败状态出错 #{id}：{e}");
+            }
             failed += 1;
             continue;
         };
@@ -543,13 +561,21 @@ pub async fn prewarm_job_shares(
         .await
         {
             Ok(share) => {
-                let _ = mark_share_ready(pool, id, &share.share_url, &share.access_code).await;
+                if let Err(e) = mark_share_ready(pool, id, &share.share_url, &share.access_code).await
+                {
+                    tracing::warn!("写入 STRM 分享就绪状态出错 #{id}：{e}");
+                }
                 ok += 1;
             }
             Err(e) => {
                 let msg = e.user_message().to_string();
                 let next = attempts + 1;
-                let _ = mark_share_failed(pool, id, &msg, next, share_backoff_secs(next)).await;
+                if let Err(e2) =
+                    mark_share_failed(pool, id, &msg, next, share_backoff_secs(next)).await
+                {
+                    tracing::warn!("写入 STRM 分享失败状态出错 #{id}：{e2}");
+                }
+                tracing::warn!("预热 STRM 分享失败 #{id}：{msg}");
                 failed += 1;
             }
         }
@@ -558,6 +584,87 @@ pub async fn prewarm_job_shares(
         }
     }
     (ok, failed)
+}
+
+/// 原子抢占某条 STRM 记录的「创建分享」权：只有抢占成功（返回 true）的请求才调用网盘分享接口，
+/// 避免并发播放或预热重复创建管理员分享。抢占成功会把状态置为 pending 并设 15 秒租约。
+pub async fn claim_strm_share(
+    pool: &PgPool,
+    strm_file_id: i64,
+    force: bool,
+) -> Result<bool, ApiError> {
+    let res = sqlx::query(
+        "UPDATE strm_files SET share_state = 'pending', share_error = '', share_checked_at = now(), \
+         share_next_retry_at = now() + make_interval(secs => 15) \
+         WHERE id = $1 AND share_url = '' AND share_state IN ('none', 'failed') \
+           AND ($2 OR share_next_retry_at IS NULL OR share_next_retry_at <= now())",
+    )
+    .bind(strm_file_id)
+    .bind(force)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// 原子抢占某用户在某条 STRM 上的「转存」权：插入空占位收据（remote_file_id 为空），
+/// 避免并发播放重复转存出多份无法清理的副本。占用成功后由转存逻辑回填。
+pub async fn claim_strm_receipt(
+    pool: &PgPool,
+    user_id: i64,
+    strm_file_id: i64,
+    provider: &str,
+) -> Result<bool, ApiError> {
+    // 清理崩溃残留的占位（60 秒前且没有远端副本 id）
+    let _ = sqlx::query(
+        "DELETE FROM strm_receipts WHERE user_id = $1 AND strm_file_id = $2 \
+         AND (status = 'cleaned' OR (remote_file_id = '' AND updated_at < now() - make_interval(secs => 60)))",
+    )
+    .bind(user_id)
+    .bind(strm_file_id)
+    .execute(pool)
+    .await;
+    let res = sqlx::query(
+        "INSERT INTO strm_receipts (user_id, strm_file_id, provider, status) VALUES ($1, $2, $3, 'received') \
+         ON CONFLICT (user_id, strm_file_id) DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(strm_file_id)
+    .bind(provider)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// 释放转存占用（转存失败时删除空占位收据，让后续重试可再次抢占）。
+pub async fn release_strm_receipt_claim(
+    pool: &PgPool,
+    user_id: i64,
+    strm_file_id: i64,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "DELETE FROM strm_receipts WHERE user_id = $1 AND strm_file_id = $2 AND remote_file_id = ''",
+    )
+    .bind(user_id)
+    .bind(strm_file_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 查询用户收据所属网盘（清理时用于校验收据与 STRM 记录的网盘类型一致）。
+pub async fn find_strm_receipt_provider(
+    pool: &PgPool,
+    user_id: i64,
+    strm_file_id: i64,
+) -> Result<Option<String>, ApiError> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT provider FROM strm_receipts WHERE user_id = $1 AND strm_file_id = $2",
+    )
+    .bind(user_id)
+    .bind(strm_file_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(p,)| p))
 }
 
 #[cfg(test)]
