@@ -105,6 +105,7 @@ docker run -d --name user-panel -p 3000:3000 \
 | `CK_ENCRYPTION_KEY` | 开发默认值；生产必填 | 加密网盘 CK 的密钥材料（任意高强度随机字符串，经 SHA-256 派生 AES-256 密钥） |
 | `TMDB_API_KEY` | 空 | TMDB API Key（v3 key 或 v4 Read Access Token）；配置后管理员才能使用 TMDB 刮削 |
 | `CLOUD_DRIVER_MOCK` | `false` | 仅开发/测试：网盘挂载浏览返回内置演示目录树；`APP_ENV=production` 时启用会启动失败 |
+| `STRM_ROOT_DIR` | `./strm_library` | 本地 STRM 媒体库根目录；每个同步任务在自己的子目录下生成 `.strm` / `.nfo` / `poster.jpg` |
 | `LOGIN_RATE_LIMIT_MAX` | `5` | 同一 IP 在窗口内允许的失败登录次数上限（1-100），超过返回 429 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECS` | `600` | 登录限流统计窗口（秒，10-86400） |
 | `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` | 空 | 三项齐全才启用真实邮件找回密码；未配置走开发回退 |
@@ -158,6 +159,11 @@ docker run -d --name user-panel -p 3000:3000 \
 | GET | `/api/mounts/{id}/ls?dir=` | `cloud:mount` + 已绑定对应 CK | 只读浏览挂载目录（未配置演示模式时访问真实网盘） |
 | POST | `/api/media/{id}/transfer` | `media:read` + 已绑定对应 CK | 转存资源到本人网盘（真实驱动或 mock）并记录远端文件 |
 | POST | `/api/media/{id}/play` | `media:read` + 已转存未清理 | 获取本人网盘副本的临时播放/下载直链 |
+| GET | `/api/strm/jobs` | `strm:manage` | STRM 同步任务列表（含上次运行状态与已生成文件数） |
+| POST | `/api/strm/jobs` | `strm:manage` | 新建 STRM 同步任务（挂载 + 本地目录 + 定时 / 实时监测 / TMDB 刮削） |
+| PUT | `/api/strm/jobs/{id}` | `strm:manage` | 编辑 STRM 同步任务 |
+| DELETE | `/api/strm/jobs/{id}` | `strm:manage` | 删除任务并清理其生成的本地 `.strm`（不删除网盘文件） |
+| POST | `/api/strm/jobs/{id}/run` | `strm:manage` | 立即运行一次同步（扫描 → 刮削 → 生成/核对 → 删旧），返回运行摘要 |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -208,6 +214,20 @@ docker run -d --name user-panel -p 3000:3000 \
   - 115：`webapi.115.com/files` 文件列表接口；123：`www.123pan.com/api/file/list/new` 接口。两者均为网页端接口而非官方开放平台，字段可能随官方改版变化，代码集中在 `list_115` / `list_123` 两个函数内便于单点调整。
   - 开发 / 测试：设置 `CLOUD_DRIVER_MOCK=true` 后返回内置演示目录树（电影 / 剧集示例文件），不访问真实网盘；**生产环境（`APP_ENV=production`）禁止启用该开关**，否则启动失败。
 - 如需把远端挂载目录真正"映射为本地文件系统"或做 WebDAV / 直链播放，可在该驱动层之上接入 FUSE 或官方开放平台；当前实现定位为后端只读目录浏览器 + 挂载管理。
+
+## 本地 STRM 媒体库（定时 / 实时监测 + TMDB 刮削）
+
+- **核心模型**：一个「STRM 同步任务」= 一个网盘挂载（`mount_id`）+ 一个本地相对目录（`local_dir`，相对 `STRM_ROOT_DIR`）。后端递归扫描挂载目录（最多 6 层 / 300 个目录 / 3000 个视频文件），为每个视频生成指向本人网盘直链的 `.strm` 文件，Emby / Jellyfin / Kodi 等媒体服务器扫描本地目录即可播放。
+- **全局定时**：每个任务可选 `manual`（仅手动）/ `daily`（每天）/ `weekly`（每周，`schedule_weekday` 1-7，1=周一）/ `monthly`（每月，`schedule_day` 1-28），并设置固定时间 `schedule_hour`（0-23）/ `schedule_minute`（0-59）。调度按服务器本地时区计算（容器默认 UTC，可设 `TZ=Asia/Shanghai`）。
+- **实时监测网盘文件夹**：勾选「实时监测」并设置 `realtime_interval_secs`（30-86400 秒，默认 300）。后台每 20 秒 tick 一次，到期即重新扫描网盘目录：发现新增文件 → TMDB 刮削 → 写入本地并生成 `.strm`；网盘中删除 / 移走的文件 → 对应旧 `.strm` 与空目录随之删除，本地目录始终跟随网盘目录变化。
+- **TMDB 刮削**：开启 `scrape_tmdb` 且配置了 `TMDB_API_KEY` 时，按文件名解析标题（支持 `S01E02` 季集、年份与 40+ 常见清晰度 / 编码标记，自动剥离）调用 TMDB 搜索并生成：
+  - 电影：`标题 (年份)/标题 (年份).strm` + `movie.nfo` + `poster.jpg`
+  - 剧集：`标题 (年份)/Season NN/标题 - SNNENN.strm` + `tvshow.nfo` + `poster.jpg`
+  - 未识别或关闭刮削：`_未识别/<原文件名>.strm`；同名冲突追加 ` [2]`、` [3]`…
+- **以新为准、删除旧 strm**：每次同步先写入最新的 `.strm`（内容为该视频的直链 URL），再按 `strm_files` 清单并扫描本地目录兜底，删除所有不在本次扫描结果中的旧 `.strm` 与空目录。同一任务并发触发会被拒绝（409）。若某文件本次直链换取临时失败但此前成功过，则沿用旧 `.strm`，避免抖动误删。
+- **只碰本地**：任务的所有操作只影响 `STRM_ROOT_DIR` 下的本地文件，**绝不会删除网盘中的任何文件**（删除任务返回 `remote_untouched: true` 并清理该任务生成的本地 `.strm`）。
+- **权限与页面**：权限码 `strm:manage`（仅 `admin` 默认拥有）；前端侧边栏「STRM 同步」页可新建 / 编辑 / 删除 / 立即运行任务，并显示上次运行状态与已生成文件数。
+- **目录与容器**：`STRM_ROOT_DIR` 默认 `./strm_library`；Docker 部署建议 `-v /宿主机媒体库路径:/app/strm_library`。
 
 ## 登录限流 / 邮件找回密码 / 转存与直链播放
 

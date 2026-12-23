@@ -10,6 +10,7 @@ mod config;
 mod error;
 mod models;
 mod routes;
+mod strm;
 
 use std::sync::Arc;
 
@@ -70,6 +71,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pool,
         config: Arc::new(config),
     };
+
+    // 后台 STRM 定时/实时监测调度（每 20 秒检查一次任务）
+    let scheduler_state = state.clone();
+    tokio::spawn(async move {
+        crate::strm::scheduler_loop(scheduler_state).await;
+    });
 
     let api = routes::api_router().layer(middleware::from_fn(routes::csrf_guard));
 

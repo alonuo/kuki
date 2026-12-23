@@ -160,3 +160,37 @@ pub struct PlayResp {
     #[serde(default)]
     pub mock: bool,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StrmJobDto {
+    pub id: i64,
+    pub name: String,
+    pub mount_id: i64,
+    pub mount_name: String,
+    pub provider: String,
+    pub local_dir: String,
+    pub scrape_tmdb: bool,
+    pub schedule_mode: String,
+    pub schedule_hour: i32,
+    pub schedule_minute: i32,
+    pub schedule_weekday: i32,
+    pub schedule_day: i32,
+    pub realtime: bool,
+    pub realtime_interval_secs: i32,
+    pub enabled: bool,
+    pub last_run_at: Option<String>,
+    pub last_status: String,
+    pub last_message: String,
+    pub strm_count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StrmRunResp {
+    pub ok: bool,
+    pub scanned: i64,
+    pub generated: i64,
+    pub removed: i64,
+    pub failed: i64,
+    pub scraped: i64,
+    pub message: String,
+}

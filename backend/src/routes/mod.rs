@@ -7,6 +7,7 @@ pub mod roles;
 pub mod users;
 pub mod tmdb;
 pub mod mounts;
+pub mod strm;
 
 use axum::{
     extract::Request,
@@ -62,6 +63,12 @@ pub fn api_router() -> Router<AppState> {
         .route("/media/{id}/cleanup", post(media::cleanup_media))
         .route("/media/{id}/transfer", post(media_transfer::transfer_media))
         .route("/media/{id}/play", post(media_transfer::play_media))
+        .route("/strm/jobs", get(strm::list_jobs).post(strm::create_job))
+        .route(
+            "/strm/jobs/{id}",
+            put(strm::update_job).delete(strm::delete_job),
+        )
+        .route("/strm/jobs/{id}/run", post(strm::run_job))
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route(
             "/mounts/{id}",

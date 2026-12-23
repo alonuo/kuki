@@ -37,6 +37,7 @@ jobs:
       EXPOSE_RESET_TOKEN: "true"
       CK_ENCRYPTION_KEY: ci-cookie-encryption-key-please-change-0123456789
       CLOUD_DRIVER_MOCK: "true"
+      STRM_ROOT_DIR: strm_library
     defaults:
       run:
         working-directory: backend

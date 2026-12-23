@@ -454,3 +454,29 @@ pub async fn play_media(id: i64) -> Result<PlayResp, String> {
     )
     .await
 }
+
+// ---------------- STRM 同步（管理员） ----------------
+
+pub async fn list_strm_jobs() -> Result<Vec<StrmJobDto>, String> {
+    get_json("/api/strm/jobs").await
+}
+
+pub async fn create_strm_job(body: &serde_json::Value) -> Result<StrmJobDto, String> {
+    send_json(Request::post("/api/strm/jobs"), body).await
+}
+
+pub async fn update_strm_job(id: i64, body: &serde_json::Value) -> Result<StrmJobDto, String> {
+    send_json(Request::put(&format!("/api/strm/jobs/{id}")), body).await
+}
+
+pub async fn delete_strm_job(id: i64) -> Result<(), String> {
+    ok_unit(send_empty::<serde_json::Value>(Request::delete(&format!("/api/strm/jobs/{id}"))).await)
+}
+
+pub async fn run_strm_job(id: i64) -> Result<StrmRunResp, String> {
+    send_json(
+        Request::post(&format!("/api/strm/jobs/{id}/run")),
+        &serde_json::json!({}),
+    )
+    .await
+}

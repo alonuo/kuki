@@ -68,6 +68,11 @@ impl ApiError {
             | Self::TooManyRequests(m) => m,
         }
     }
+
+    /// 面向用户/日志的中文错误说明。
+    pub fn user_message(&self) -> &str {
+        self.message()
+    }
 }
 
 impl IntoResponse for ApiError {

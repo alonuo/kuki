@@ -84,7 +84,7 @@ expect_eq "$code" "403" "missing csrf header rejected"
 login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
 expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
 expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
-  "audit:read,cloud:mount,media:manage,media:read,role:manage,user:read,user:write" "admin has all permissions"
+  "audit:read,cloud:mount,media:manage,media:read,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
 
 # 4. 注册 alice（普通用户，自动登录）
 reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
@@ -322,6 +322,61 @@ expect_eq "$code" "400" "disabled mount cannot be browsed"
 en=$(post_json "$ADMIN_JAR" PUT "/api/mounts/$MOUNT_ID" '{"status":"mounted"}')
 expect_eq "$(echo "$en" | jq -r .status)" "mounted" "admin re-enables mount"
 
+# 14d-2. 本地 STRM 同步（仅 strm:manage 管理员；CI 用 mock 驱动，无需真实网盘）
+STRM_LOCAL="${STRM_ROOT_DIR:-strm_library}/smoke"
+rm -rf "$STRM_LOCAL"
+
+code=$(status_code "$ALICE_JAR" GET /api/strm/jobs)
+expect_eq "$code" "403" "regular user cannot manage strm jobs"
+
+bad1=$(printf '{"name":"越权目录","mount_id":%s,"local_dir":"../escape"}' "$MOUNT_ID")
+code=$(status_code "$ADMIN_JAR" POST /api/strm/jobs "$bad1")
+expect_eq "$code" "400" "strm job rejects unsafe local_dir"
+bad2=$(printf '{"name":"坏时间","mount_id":%s,"local_dir":"bad","schedule_mode":"daily","schedule_hour":25}' "$MOUNT_ID")
+code=$(status_code "$ADMIN_JAR" POST /api/strm/jobs "$bad2")
+expect_eq "$code" "400" "strm job rejects invalid schedule hour"
+
+strm_body=$(printf '{"name":"115 电影库同步","mount_id":%s,"local_dir":"smoke","scrape_tmdb":false,"schedule_mode":"weekly","schedule_hour":3,"schedule_minute":30,"schedule_weekday":5,"realtime":true,"realtime_interval_secs":120,"enabled":true}' "$MOUNT_ID")
+job=$(post_json "$ADMIN_JAR" POST /api/strm/jobs "$strm_body")
+STRM_ID=$(echo "$job" | jq -r .id)
+expect_eq "$(echo "$job" | jq -r .local_dir)" "smoke" "admin creates strm job"
+expect_eq "$(echo "$job" | jq -r .schedule_mode)" "weekly" "strm job keeps weekly schedule"
+expect_eq "$(echo "$job" | jq -r .schedule_weekday)" "5" "strm job keeps weekday"
+expect_eq "$(echo "$job" | jq -r .realtime)" "true" "strm job keeps realtime monitor"
+expect_eq "$(echo "$job" | jq -r .strm_count)" "0" "new strm job has no files yet"
+
+run1=$(post_json "$ADMIN_JAR" POST "/api/strm/jobs/$STRM_ID/run" '{}')
+expect_eq "$(echo "$run1" | jq -r .scanned)" "4" "strm run scans 4 mock videos"
+expect_eq "$(echo "$run1" | jq -r .generated)" "4" "strm run generates 4 strm files"
+expect_eq "$(echo "$run1" | jq -r .failed)" "0" "strm run has no failures"
+expect_eq "$(find "$STRM_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "4" "4 strm files exist on disk"
+grep -rq 'f_movie_1' "$STRM_LOCAL" || { echo "FAIL: strm content missing play url"; exit 1; }
+echo "OK: strm file contains play url"
+
+# 手工写入一个旧 strm，验证重跑时「以新为准」清理旧文件
+mkdir -p "$STRM_LOCAL/旧目录"
+echo "https://stale.invalid/old.m3u8" > "$STRM_LOCAL/旧目录/old.strm"
+run2=$(post_json "$ADMIN_JAR" POST "/api/strm/jobs/$STRM_ID/run" '{}')
+expect_eq "$(echo "$run2" | jq -r .removed)" "1" "strm rerun removes stale strm files"
+if [ -e "$STRM_LOCAL/旧目录/old.strm" ]; then echo "FAIL: stale strm not deleted"; exit 1; fi
+echo "OK: stale strm deleted"
+
+upd=$(post_json "$ADMIN_JAR" PUT "/api/strm/jobs/$STRM_ID" '{"schedule_mode":"daily","realtime":false}')
+expect_eq "$(echo "$upd" | jq -r .schedule_mode)" "daily" "admin updates strm schedule"
+expect_eq "$(echo "$upd" | jq -r .realtime)" "false" "admin turns off realtime monitor"
+expect_eq "$(echo "$upd" | jq -r .strm_count)" "4" "strm job tracks 4 files"
+lst=$(api "$ADMIN_JAR" GET /api/strm/jobs)
+expect_eq "$(echo "$lst" | jq -r 'length')" "1" "strm job list returns 1 job"
+expect_eq "$(echo "$lst" | jq -r '.[0].last_status')" "ok" "strm job records last status"
+
+deljob=$(api "$ADMIN_JAR" DELETE "/api/strm/jobs/$STRM_ID")
+expect_eq "$(echo "$deljob" | jq -r .remote_untouched)" "true" "deleting strm job leaves remote untouched"
+expect_eq "$(echo "$deljob" | jq -r '.removed_local_files >= 4')" "true" "deleting strm job cleans local strm files"
+if [ -d "$STRM_LOCAL" ]; then
+  expect_eq "$(find "$STRM_LOCAL" -type f -name '*.strm' | wc -l | tr -d ' ')" "0" "no strm left after job deletion"
+fi
+expect_eq "$(api "$ADMIN_JAR" GET /api/strm/jobs | jq -r 'length')" "0" "strm job list empty after deletion"
+
 # 删除挂载仅删除本地记录，远端不受影响
 delmnt=$(api "$ADMIN_JAR" DELETE "/api/mounts/$MOUNT_ID")
 expect_eq "$(echo "$delmnt" | jq -r .remote_untouched)" "true" "deleting mount leaves remote untouched"
@@ -384,7 +439,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2=$(api "$ADMIN2_JAR" GET "/api/audit?page=1&limit=100")
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run; do
   echo "$audit2" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

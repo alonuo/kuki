@@ -26,6 +26,8 @@ pub struct Config {
     pub smtp: Option<mail::SmtpConfig>,
     /// 用于邮件正文中的面板地址
     pub app_base_url: String,
+    /// 本地 STRM 媒体库根目录（所有同步任务的 local_dir 都相对它）
+    pub strm_root_dir: String,
 }
 
 fn env_bool(name: &str) -> Option<bool> {
@@ -143,6 +145,12 @@ impl Config {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "http://localhost:3000".to_string());
 
+        let strm_root_dir = env::var("STRM_ROOT_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "./strm_library".to_string());
+
         let login_rate_limit_max = env::var("LOGIN_RATE_LIMIT_MAX")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
@@ -171,6 +179,7 @@ impl Config {
             login_rate_limit_window_secs,
             smtp,
             app_base_url,
+            strm_root_dir,
         })
     }
 }

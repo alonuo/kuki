@@ -20,3 +20,6 @@ frontend/.trunk
 # 日志与临时文件
 *.log
 .tmp/
+
+# 本地 STRM 媒体库产物（运行时生成）
+strm_library/

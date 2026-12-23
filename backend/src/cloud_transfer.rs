@@ -147,13 +147,35 @@ pub async fn transfer_share(
     }
 }
 
+/// 远端文件元数据（123 取直链时需要 etag / s3keyFlag 等字段；115 可忽略）。
+#[derive(Debug, Clone, Default)]
+pub struct FileMeta {
+    pub file_name: String,
+    pub size: i64,
+    pub etag: String,
+    pub s3key_flag: String,
+}
+
 /// 为当前用户网盘中的副本获取临时播放/下载直链。
+/// 为当前用户网盘中的副本获取临时播放/下载直链（不带额外元数据）。
 pub async fn play_url(
     mock_driver: bool,
     provider: &str,
     cookie: &str,
     remote_file_id: &str,
     remote_pickcode: &str,
+) -> Result<PlayInfo, ApiError> {
+    play_url_for(mock_driver, provider, cookie, remote_file_id, remote_pickcode, None).await
+}
+
+/// 与 `play_url` 相同，但可携带远端文件元数据（STRM 同步扫描网盘目录时使用，避免再次列目录）。
+pub async fn play_url_for(
+    mock_driver: bool,
+    provider: &str,
+    cookie: &str,
+    remote_file_id: &str,
+    remote_pickcode: &str,
+    meta: Option<&FileMeta>,
 ) -> Result<PlayInfo, ApiError> {
     let provider = cloud::validate_provider(provider)?;
     if remote_file_id.trim().is_empty() {
@@ -180,7 +202,7 @@ pub async fn play_url(
             };
             play_115(cookie, pickcode).await
         }
-        "123" => play_123(cookie, remote_file_id.trim()).await,
+        "123" => play_123(cookie, remote_file_id.trim(), meta).await,
         _ => Err(ApiError::bad_request("不支持的网盘类型")),
     }
 }
@@ -652,7 +674,7 @@ fn sign_123(path: &str, os: &str, version: &str) -> (String, String) {
     (time_sign, format!("{timestamp}-{random}-{data_sign}"))
 }
 
-fn signed_url_123(url: &str) -> String {
+pub(crate) fn signed_url_123(url: &str) -> String {
     let path = {
         let after_scheme = url.split("://").nth(1).unwrap_or(url);
         let start = after_scheme.find('/').unwrap_or(after_scheme.len());
@@ -666,7 +688,7 @@ fn signed_url_123(url: &str) -> String {
 
 /// 从 123 云盘 CK 中取登录令牌，作为 `Authorization: Bearer`。
 /// 真实浏览器登录后令牌在 `user.123pan.cn` 的 `sso-token`（JWT）；兼容旧版 `authorToken` / `accessToken`。
-fn token_123(cookie: &str) -> Result<String, ApiError> {
+pub(crate) fn token_123(cookie: &str) -> Result<String, ApiError> {
     let pairs = cloud::parse_cookie_pairs(cookie);
     for name in ["sso-token", "authorToken", "accessToken"] {
         if let Some((_, value)) = pairs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
@@ -953,36 +975,52 @@ fn unwrap_123_download(raw: &str) -> String {
     raw.to_string()
 }
 
-async fn play_123(cookie: &str, file_id: &str) -> Result<PlayInfo, ApiError> {
+async fn play_123(
+    cookie: &str,
+    file_id: &str,
+    meta: Option<&FileMeta>,
+) -> Result<PlayInfo, ApiError> {
     let client = http_client()?;
     let token = token_123(cookie)?;
     let fid: i64 = file_id
         .trim()
         .parse()
         .map_err(|_| ApiError::bad_request("123 云盘的文件 ID 必须为数字"))?;
-    let items = list_123_root(&client, &token).await.unwrap_or_default();
-    let found = items
-        .into_iter()
-        .find(|i| i.get("FileId").and_then(|v| v.as_i64()) == Some(fid));
-    let payload = match found {
-        Some(item) => json!({
+    let payload = if let Some(m) = meta {
+        json!({
             "driveId": 0,
-            "etag": item.get("Etag").and_then(value_to_string).unwrap_or_default(),
+            "etag": m.etag,
             "fileId": fid,
-            "fileName": item.get("FileName").and_then(value_to_string).unwrap_or_default(),
-            "s3keyFlag": item.get("S3KeyFlag").and_then(value_to_string).unwrap_or_default(),
-            "size": item.get("Size").and_then(|v| v.as_i64()).unwrap_or(0),
+            "fileName": m.file_name,
+            "s3keyFlag": m.s3key_flag,
+            "size": m.size,
             "type": 0
-        }),
-        None => json!({
-            "driveId": 0,
-            "etag": "",
-            "fileId": fid,
-            "fileName": "",
-            "s3keyFlag": "",
-            "size": 0,
-            "type": 0
-        }),
+        })
+    } else {
+        let items = list_123_root(&client, &token).await.unwrap_or_default();
+        let found = items
+            .into_iter()
+            .find(|i| i.get("FileId").and_then(|v| v.as_i64()) == Some(fid));
+        match found {
+            Some(item) => json!({
+                "driveId": 0,
+                "etag": item.get("Etag").and_then(value_to_string).unwrap_or_default(),
+                "fileId": fid,
+                "fileName": item.get("FileName").and_then(value_to_string).unwrap_or_default(),
+                "s3keyFlag": item.get("S3KeyFlag").and_then(value_to_string).unwrap_or_default(),
+                "size": item.get("Size").and_then(|v| v.as_i64()).unwrap_or(0),
+                "type": 0
+            }),
+            None => json!({
+                "driveId": 0,
+                "etag": "",
+                "fileId": fid,
+                "fileName": "",
+                "s3keyFlag": "",
+                "size": 0,
+                "type": 0
+            }),
+        }
     };
     let body = request_123(
         &client,

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{cloud, error::ApiError, tmdb::url_encode};
+use crate::{cloud, cloud_transfer, error::ApiError, tmdb::url_encode};
 
 /// 网盘挂载浏览到的条目（目录或文件）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,6 +12,15 @@ pub struct CloudEntry {
     pub is_dir: bool,
     pub size: i64,
     pub modified: String,
+    /// 115：文件 pickcode（用于取播放直链；目录或 123 为空）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pickcode: String,
+    /// 123：文件 Etag（download_info 取直链需要）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub etag: String,
+    /// 123：文件 S3KeyFlag
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub s3key_flag: String,
 }
 
 fn http_client() -> Result<reqwest::Client, ApiError> {
@@ -45,6 +54,21 @@ fn entry(id: &str, name: &str, is_dir: bool, size: i64, modified: &str) -> Cloud
         is_dir,
         size,
         modified: modified.to_string(),
+        pickcode: if is_dir {
+            String::new()
+        } else {
+            format!("pc_{id}")
+        },
+        etag: if is_dir {
+            String::new()
+        } else {
+            format!("etag_{id}")
+        },
+        s3key_flag: if is_dir {
+            String::new()
+        } else {
+            "mock-s3key".to_string()
+        },
     }
 }
 
@@ -95,13 +119,14 @@ pub async fn list_dir(
 async fn list_115(cookie: &str, dir: &str) -> Result<Vec<CloudEntry>, ApiError> {
     let cid = if dir.trim().is_empty() { "0" } else { dir.trim() };
     let url = format!(
-        "https://webapi.115.com/files?aid=1&cid={}&o=user_ptime&asc=0&show_dir=1&limit=100&offset=0&format=json",
+        "https://webapi.115.com/files?aid=1&cid={}&o=user_ptime&asc=0&show_dir=1&limit=100&offset=0&snap=0&natsort=0&record_open_time=1&format=json&fc_mix=0",
         url_encode(cid)
     );
     let resp = http_client()?
         .get(&url)
         .header("Cookie", cookie)
-        .header("Accept", "application/json")
+        .header("User-Agent", "Mozilla/5.0 115Browser/27.0.5.7")
+        .header("Accept", "application/json;charset=UTF-8")
         .send()
         .await
         .map_err(|e| ApiError::BadGateway(format!("请求 115 网盘失败：{e}")))?;
@@ -151,12 +176,19 @@ async fn list_115(cookie: &str, dir: &str) -> Result<Vec<CloudEntry>, ApiError> 
                     .get("t")
                     .and_then(value_to_string)
                     .unwrap_or_default(),
+                pickcode: if is_file {
+                    item.get("pc").and_then(value_to_string).unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                etag: String::new(),
+                s3key_flag: String::new(),
             }
         })
         .collect())
 }
 
-/// 123 云盘网页端文件列表接口（www.123pan.com）。
+/// 123 云盘网页端文件列表接口（yun.123pan.com/b/api/file/list/new，需要 signPath 签名 + Bearer sso-token）。
 async fn list_123(cookie: &str, dir: &str) -> Result<Vec<CloudEntry>, ApiError> {
     let parent_id: i64 = if dir.trim().is_empty() {
         0
@@ -165,21 +197,23 @@ async fn list_123(cookie: &str, dir: &str) -> Result<Vec<CloudEntry>, ApiError> 
             ApiError::bad_request("123 云盘的目录 ID 必须为数字（根目录为 0）")
         })?
     };
-    let payload = serde_json::json!({
-        "parentFileId": parent_id,
-        "limit": 100,
-        "next": "0",
-        "orderBy": "file_name",
-        "orderDirection": "asc",
-        "trashed": false,
-        "SearchData": ""
-    });
+    let token = cloud_transfer::token_123(cookie)?;
+    let url = format!(
+        "https://yun.123pan.com/b/api/file/list/new?driveId=0&limit=100&next=0&orderBy=file_id&orderDirection=desc&parentFileId={parent_id}&trashed=false&SearchData=&Page=1&OnlyLookAbnormalFile=0&event=homeListFile&operateType=4&inDirectSpace=false"
+    );
+    let signed = cloud_transfer::signed_url_123(&url);
     let resp = http_client()?
-        .post("https://www.123pan.com/api/file/list/new")
-        .header("Cookie", cookie)
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json")
-        .json(&payload)
+        .get(&signed)
+        .header("authorization", format!("Bearer {token}"))
+        .header("origin", "https://yun.123pan.com")
+        .header("referer", "https://yun.123pan.com/")
+        .header("platform", "web")
+        .header("app-version", "3")
+        .header("accept", "application/json,text/plain,*/*")
+        .header(
+            "user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        )
         .send()
         .await
         .map_err(|e| ApiError::BadGateway(format!("请求 123 云盘失败：{e}")))?;
@@ -195,22 +229,25 @@ async fn list_123(cookie: &str, dir: &str) -> Result<Vec<CloudEntry>, ApiError> 
         .await
         .map_err(|e| ApiError::BadGateway(format!("解析 123 云盘响应失败：{e}")))?;
 
-    if let Some(code) = body.get("Code").and_then(|v| v.as_i64()) {
-        if code != 0 {
-            let msg = body
-                .get("Message")
-                .or_else(|| body.get("message"))
-                .and_then(value_to_string)
-                .unwrap_or_else(|| format!("错误码 {code}"));
-            return Err(ApiError::BadGateway(format!(
-                "123 云盘返回错误：{msg}（Cookie 可能已失效，请重新绑定）"
-            )));
-        }
+    let code = body
+        .get("code")
+        .or_else(|| body.get("Code"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    if code != 0 && code != 200 {
+        let msg = body
+            .get("message")
+            .or_else(|| body.get("Message"))
+            .and_then(value_to_string)
+            .unwrap_or_else(|| format!("错误码 {code}"));
+        return Err(ApiError::BadGateway(format!(
+            "123 云盘返回错误：{msg}（Cookie 可能已失效，请重新绑定）"
+        )));
     }
 
     let items = body
-        .get("Data")
-        .and_then(|d| d.get("InfoList"))
+        .pointer("/data/InfoList")
+        .or_else(|| body.pointer("/Data/InfoList"))
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
@@ -219,7 +256,7 @@ async fn list_123(cookie: &str, dir: &str) -> Result<Vec<CloudEntry>, ApiError> 
         .into_iter()
         .map(|item| {
             let type_val = item.get("Type").map(value_to_i64).unwrap_or(0);
-            // 123 云盘网页接口约定：Type=1 为目录，Type=0 为文件（如遇官方接口变化可在此单点调整）
+            // 123 云盘网页接口约定：Type=1 为目录，Type=0 为文件
             let is_dir = type_val == 1;
             CloudEntry {
                 id: item
@@ -236,6 +273,19 @@ async fn list_123(cookie: &str, dir: &str) -> Result<Vec<CloudEntry>, ApiError> 
                     .get("UpdateAt")
                     .and_then(value_to_string)
                     .unwrap_or_default(),
+                pickcode: String::new(),
+                etag: if is_dir {
+                    String::new()
+                } else {
+                    item.get("Etag").and_then(value_to_string).unwrap_or_default()
+                },
+                s3key_flag: if is_dir {
+                    String::new()
+                } else {
+                    item.get("S3KeyFlag")
+                        .and_then(value_to_string)
+                        .unwrap_or_default()
+                },
             }
         })
         .collect())
@@ -251,11 +301,14 @@ mod tests {
         assert_eq!(root.len(), 3);
         assert!(root[0].is_dir);
         assert_eq!(root[0].name, "电影");
+        assert!(root[0].pickcode.is_empty());
 
         let movies = list_dir(true, "115", "", "d_movies").await.unwrap();
         assert_eq!(movies.len(), 2);
         assert!(!movies[0].is_dir);
         assert!(movies[0].size > 0);
+        assert_eq!(movies[0].pickcode, "pc_f_movie_1");
+        assert_eq!(movies[0].etag, "etag_f_movie_1");
 
         let tv = list_dir(true, "123", "", "d_tv").await.unwrap();
         assert_eq!(tv.len(), 2);

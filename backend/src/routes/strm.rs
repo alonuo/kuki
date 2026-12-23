@@ -1,0 +1,372 @@
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    Json,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::{audit, auth, error::ApiError, strm, AppState};
+
+#[derive(Debug, Serialize)]
+pub struct StrmJobDto {
+    pub id: i64,
+    pub name: String,
+    pub mount_id: i64,
+    pub mount_name: String,
+    pub provider: String,
+    pub local_dir: String,
+    pub scrape_tmdb: bool,
+    pub schedule_mode: String,
+    pub schedule_hour: i32,
+    pub schedule_minute: i32,
+    pub schedule_weekday: i32,
+    pub schedule_day: i32,
+    pub realtime: bool,
+    pub realtime_interval_secs: i32,
+    pub enabled: bool,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub last_status: String,
+    pub last_message: String,
+    pub strm_count: i64,
+}
+
+#[derive(Deserialize)]
+pub struct CreateStrmJobReq {
+    name: String,
+    mount_id: i64,
+    local_dir: String,
+    #[serde(default = "default_true")]
+    scrape_tmdb: bool,
+    #[serde(default = "default_daily")]
+    schedule_mode: String,
+    #[serde(default = "default_hour")]
+    schedule_hour: i32,
+    #[serde(default)]
+    schedule_minute: i32,
+    #[serde(default = "default_one")]
+    schedule_weekday: i32,
+    #[serde(default = "default_one")]
+    schedule_day: i32,
+    #[serde(default)]
+    realtime: bool,
+    #[serde(default = "default_interval")]
+    realtime_interval_secs: i32,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateStrmJobReq {
+    name: Option<String>,
+    mount_id: Option<i64>,
+    local_dir: Option<String>,
+    scrape_tmdb: Option<bool>,
+    schedule_mode: Option<String>,
+    schedule_hour: Option<i32>,
+    schedule_minute: Option<i32>,
+    schedule_weekday: Option<i32>,
+    schedule_day: Option<i32>,
+    realtime: Option<bool>,
+    realtime_interval_secs: Option<i32>,
+    enabled: Option<bool>,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_daily() -> String {
+    "daily".to_string()
+}
+fn default_hour() -> i32 {
+    3
+}
+fn default_one() -> i32 {
+    1
+}
+fn default_interval() -> i32 {
+    300
+}
+
+fn clean_name(name: &str) -> Result<String, ApiError> {
+    let name = name.trim().to_string();
+    let len = name.chars().count();
+    if len == 0 || len > 64 {
+        return Err(ApiError::bad_request("同步任务名称长度需为 1-64 个字符"));
+    }
+    Ok(name)
+}
+
+async fn mount_info(pool: &sqlx::PgPool, mount_id: i64) -> Result<(String, String), ApiError> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT name, provider FROM cloud_mounts WHERE id = $1")
+            .bind(mount_id)
+            .fetch_optional(pool)
+            .await?;
+    row.ok_or_else(|| ApiError::bad_request("关联的网盘挂载不存在，请先在「网盘挂载」创建"))
+}
+
+async fn to_dto(state: &AppState, job: strm::StrmJob, count: i64) -> Result<StrmJobDto, ApiError> {
+    let (mount_name, provider) = match mount_info(&state.pool, job.mount_id).await {
+        Ok(v) => v,
+        Err(_) => ("（挂载已删除）".to_string(), String::new()),
+    };
+    Ok(StrmJobDto {
+        id: job.id,
+        name: job.name,
+        mount_id: job.mount_id,
+        mount_name,
+        provider,
+        local_dir: job.local_dir,
+        scrape_tmdb: job.scrape_tmdb,
+        schedule_mode: job.schedule_mode,
+        schedule_hour: job.schedule_hour,
+        schedule_minute: job.schedule_minute,
+        schedule_weekday: job.schedule_weekday,
+        schedule_day: job.schedule_day,
+        realtime: job.realtime,
+        realtime_interval_secs: job.realtime_interval_secs,
+        enabled: job.enabled,
+        last_run_at: job.last_run_at,
+        last_status: job.last_status,
+        last_message: job.last_message,
+        strm_count: count,
+    })
+}
+
+async fn load_dto(state: &AppState, id: i64) -> Result<StrmJobDto, ApiError> {
+    let job = strm::load_job(&state.pool, id).await?;
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM strm_files WHERE job_id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    to_dto(state, job, count).await
+}
+
+pub async fn list_jobs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<StrmJobDto>>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+
+    let jobs = strm::list_jobs(&state.pool).await?;
+    let counts: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT job_id, COUNT(*) FROM strm_files GROUP BY job_id")
+            .fetch_all(&state.pool)
+            .await?;
+    let count_map: HashMap<i64, i64> = counts.into_iter().collect();
+    let mut out = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let count = count_map.get(&job.id).copied().unwrap_or(0);
+        out.push(to_dto(&state, job, count).await?);
+    }
+    Ok(Json(out))
+}
+
+pub async fn create_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateStrmJobReq>,
+) -> Result<Json<StrmJobDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+
+    let name = clean_name(&body.name)?;
+    let local_dir = strm::validate_local_dir(&body.local_dir)?;
+    strm::validate_schedule(
+        &body.schedule_mode,
+        body.schedule_hour,
+        body.schedule_minute,
+        body.schedule_weekday,
+        body.schedule_day,
+    )?;
+    strm::validate_interval(body.realtime_interval_secs)?;
+    let _ = mount_info(&state.pool, body.mount_id).await?;
+
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO strm_jobs (name, mount_id, local_dir, scrape_tmdb, schedule_mode, schedule_hour, schedule_minute, schedule_weekday, schedule_day, realtime, realtime_interval_secs, enabled, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
+    )
+    .bind(&name)
+    .bind(body.mount_id)
+    .bind(&local_dir)
+    .bind(body.scrape_tmdb)
+    .bind(&body.schedule_mode)
+    .bind(body.schedule_hour)
+    .bind(body.schedule_minute)
+    .bind(body.schedule_weekday)
+    .bind(body.schedule_day)
+    .bind(body.realtime)
+    .bind(body.realtime_interval_secs)
+    .bind(body.enabled)
+    .bind(actor.id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.job_create",
+        "strm",
+        &id.to_string(),
+        &format!(
+            "创建 STRM 同步任务「{name}」：挂载 #{mount} → 本地目录 {local_dir}（调度 {mode}，实时监测 {rt}）",
+            mount = body.mount_id,
+            mode = body.schedule_mode,
+            rt = if body.realtime { "开" } else { "关" }
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(load_dto(&state, id).await?))
+}
+
+pub async fn update_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateStrmJobReq>,
+) -> Result<Json<StrmJobDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+
+    let job = strm::load_job(&state.pool, id).await?;
+    let name = match body.name {
+        Some(v) => clean_name(&v)?,
+        None => job.name,
+    };
+    let mount_id = match body.mount_id {
+        Some(v) => {
+            let _ = mount_info(&state.pool, v).await?;
+            v
+        }
+        None => job.mount_id,
+    };
+    let local_dir = match body.local_dir {
+        Some(v) => strm::validate_local_dir(&v)?,
+        None => job.local_dir,
+    };
+    let scrape_tmdb = body.scrape_tmdb.unwrap_or(job.scrape_tmdb);
+    let schedule_mode = body.schedule_mode.unwrap_or(job.schedule_mode);
+    let schedule_hour = body.schedule_hour.unwrap_or(job.schedule_hour);
+    let schedule_minute = body.schedule_minute.unwrap_or(job.schedule_minute);
+    let schedule_weekday = body.schedule_weekday.unwrap_or(job.schedule_weekday);
+    let schedule_day = body.schedule_day.unwrap_or(job.schedule_day);
+    strm::validate_schedule(
+        &schedule_mode,
+        schedule_hour,
+        schedule_minute,
+        schedule_weekday,
+        schedule_day,
+    )?;
+    let realtime = body.realtime.unwrap_or(job.realtime);
+    let realtime_interval_secs = body
+        .realtime_interval_secs
+        .unwrap_or(job.realtime_interval_secs);
+    strm::validate_interval(realtime_interval_secs)?;
+    let enabled = body.enabled.unwrap_or(job.enabled);
+
+    sqlx::query(
+        "UPDATE strm_jobs SET name = $1, mount_id = $2, local_dir = $3, scrape_tmdb = $4, \
+         schedule_mode = $5, schedule_hour = $6, schedule_minute = $7, schedule_weekday = $8, \
+         schedule_day = $9, realtime = $10, realtime_interval_secs = $11, enabled = $12, \
+         updated_at = now() WHERE id = $13",
+    )
+    .bind(&name)
+    .bind(mount_id)
+    .bind(&local_dir)
+    .bind(scrape_tmdb)
+    .bind(&schedule_mode)
+    .bind(schedule_hour)
+    .bind(schedule_minute)
+    .bind(schedule_weekday)
+    .bind(schedule_day)
+    .bind(realtime)
+    .bind(realtime_interval_secs)
+    .bind(enabled)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.job_update",
+        "strm",
+        &id.to_string(),
+        &format!(
+            "更新 STRM 同步任务「{name}」：本地目录 {local_dir}，调度 {schedule_mode}，实时监测 {}，{}",
+            if realtime { "开" } else { "关" },
+            if enabled { "启用" } else { "停用" }
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(load_dto(&state, id).await?))
+}
+
+pub async fn delete_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+
+    let job = strm::load_job(&state.pool, id).await?;
+    let removed = strm::cleanup_job_files(&state, &job).await;
+    sqlx::query("DELETE FROM strm_jobs WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.job_delete",
+        "strm",
+        &id.to_string(),
+        &format!(
+            "删除 STRM 同步任务「{}」（同时清理本地 strm 文件 {removed} 个，不会删除网盘中的任何文件）",
+            job.name
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": true,
+        "removed_local_files": removed,
+        "remote_untouched": true
+    })))
+}
+
+pub async fn run_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<strm::RunSummary>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("strm:manage")?;
+
+    let job = strm::load_job(&state.pool, id).await?;
+    let summary = strm::run_job(&state, id, "manual").await?;
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "strm.run",
+        "strm",
+        &id.to_string(),
+        &format!("手动运行 STRM 同步「{}」：{}", job.name, summary.message),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(summary))
+}
