@@ -1251,7 +1251,7 @@ mod tests {
             enabled: true,
             sort: 10,
         };
-        assert!(ok.trimmed().validate().is_ok());
+        assert!(ok.clone().trimmed().validate().is_ok());
         let mut bad = ok.clone();
         bad.days = 0;
         assert!(bad.validate().is_err());
