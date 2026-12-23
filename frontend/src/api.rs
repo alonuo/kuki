@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::types::*;
 
 const CSRF_HEADER: &str = "x-requested-with";
-const CSRF_VALUE: &str = "user-panel";
+const CSRF_VALUE: &str = "yunmu";
 
 #[derive(serde::Deserialize)]
 struct ErrorBody {

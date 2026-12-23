@@ -1,8 +1,8 @@
 [package]
-name = "user-panel-backend"
+name = "yunmu"
 version = "0.1.0"
 edition = "2021"
-description = "用户管理面板后端：axum + sqlx(PostgreSQL) + Argon2 + RBAC + 审计日志"
+description = "云幕后端：axum + sqlx(PostgreSQL) + Argon2 + RBAC + 审计日志"
 
 [dependencies]
 axum = "0.8"

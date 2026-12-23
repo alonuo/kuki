@@ -164,7 +164,7 @@ async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
 
-/// 轻量 CSRF 防护：所有写操作必须带自定义请求头 `x-requested-with: user-panel`。
+/// 轻量 CSRF 防护：所有写操作必须带自定义请求头 `x-requested-with: yunmu`。
 /// 跨站表单/简单请求无法伪造自定义头，配合 SameSite=Strict 会话 Cookie 使用。
 pub async fn csrf_guard(req: Request, next: Next) -> Response {
     let method = req.method().clone();
@@ -181,7 +181,7 @@ pub async fn csrf_guard(req: Request, next: Next) -> Response {
             .headers()
             .get("x-requested-with")
             .and_then(|v| v.to_str().ok())
-            .map(|v| v.eq_ignore_ascii_case("user-panel"))
+            .map(|v| v.eq_ignore_ascii_case("yunmu"))
             .unwrap_or(false);
         if !ok {
             return ApiError::forbidden("缺少 CSRF 保护头（x-requested-with）").into_response();

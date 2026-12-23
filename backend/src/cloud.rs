@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::error::ApiError;
 
 /// 开发环境未配置 CK_ENCRYPTION_KEY 时使用的占位密钥；生产环境禁止使用。
-pub const DEV_FALLBACK_SECRET: &str = "user-panel-dev-insecure-cookie-key-change-me";
+pub const DEV_FALLBACK_SECRET: &str = "yunmu-dev-insecure-cookie-key-change-me";
 
 pub fn validate_provider(provider: &str) -> Result<&'static str, ApiError> {
     match provider {
@@ -21,11 +21,19 @@ pub fn validate_provider(provider: &str) -> Result<&'static str, ApiError> {
     }
 }
 
-fn derive_key(secret: &str) -> [u8; 32] {
+/// 派生加密密钥的域分隔前缀（v1）；旧名 `user-panel` 时期的密文用 `LEGACY` 前缀兼容解密。
+const CK_KEY_PREFIX: &[u8] = b"yunmu-ck-key-v1:";
+const CK_KEY_PREFIX_LEGACY: &[u8] = b"user-panel-ck-key-v1:";
+
+fn derive_key_with(prefix: &[u8], secret: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"user-panel-ck-key-v1:");
+    hasher.update(prefix);
     hasher.update(secret.as_bytes());
     hasher.finalize().into()
+}
+
+fn derive_key(secret: &str) -> [u8; 32] {
+    derive_key_with(CK_KEY_PREFIX, secret)
 }
 
 pub fn normalize_cookie(raw: &str) -> Result<String, ApiError> {
@@ -136,14 +144,22 @@ pub fn decrypt_cookie(secret: &str, encoded: &str) -> Result<String, ApiError> {
         return Err(ApiError::internal("Cookie 密文长度不合法"));
     }
     let (nonce_bytes, ciphertext) = data.split_at(12);
-    let key = derive_key(secret);
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| ApiError::internal(format!("初始化加密器失败：{e}")))?;
     let nonce = Nonce::from_slice(nonce_bytes);
-    let plaintext = cipher
-        .decrypt(nonce, ciphertext)
-        .map_err(|_| ApiError::internal("Cookie 解密失败（加密密钥可能已更换，请让用户重新绑定）"))?;
-    String::from_utf8(plaintext).map_err(|_| ApiError::internal("Cookie 明文不是合法 UTF-8"))
+    // 依次尝试新前缀与旧名（user-panel）前缀派生的密钥：兼容升级前的 CK / Emby API Key 密文
+    for key in [
+        derive_key(secret),
+        derive_key_with(CK_KEY_PREFIX_LEGACY, secret),
+    ] {
+        if let Ok(cipher) = Aes256Gcm::new_from_slice(&key) {
+            if let Ok(plaintext) = cipher.decrypt(nonce, ciphertext) {
+                return String::from_utf8(plaintext)
+                    .map_err(|_| ApiError::internal("Cookie 明文不是合法 UTF-8"));
+            }
+        }
+    }
+    Err(ApiError::internal(
+        "Cookie 解密失败（加密密钥可能已更换，请让用户重新绑定）",
+    ))
 }
 
 #[cfg(test)]
@@ -171,6 +187,25 @@ mod tests {
         assert!(decrypt_cookie("secret-b", &encrypted).is_err());
         assert!(decrypt_cookie("secret-a", "not-base64!!").is_err());
         assert!(decrypt_cookie("secret-a", "AAAA").is_err());
+    }
+
+    #[test]
+    fn decrypt_accepts_legacy_user_panel_prefix() {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use rand::RngCore;
+        let secret = "unit-test-secret";
+        let key = derive_key_with(CK_KEY_PREFIX_LEGACY, secret);
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let mut nonce_bytes = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut nonce_bytes);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let ct = cipher.encrypt(nonce, COOKIE_115.as_bytes()).unwrap();
+        let mut out = Vec::with_capacity(12 + ct.len());
+        out.extend_from_slice(&nonce_bytes);
+        out.extend_from_slice(&ct);
+        let encoded = B64.encode(out);
+        // 旧名 user-panel 前缀加密的历史密文仍可被解密（升级兼容）
+        assert_eq!(decrypt_cookie(secret, &encoded).unwrap(), COOKIE_115);
     }
 
     #[test]

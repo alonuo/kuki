@@ -9,7 +9,7 @@ use sqlx::PgPool;
 
 use crate::{error::ApiError, AppState};
 
-pub const SESSION_COOKIE: &str = "up_session";
+pub const SESSION_COOKIE: &str = "ym_session";
 pub const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
 pub fn sha256_hex(input: &str) -> String {
@@ -276,7 +276,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
-            HeaderValue::from_static("foo=bar; up_session=abc123; theme=dark"),
+            HeaderValue::from_static("foo=bar; ym_session=abc123; theme=dark"),
         );
         assert_eq!(
             get_cookie(&headers, SESSION_COOKIE).as_deref(),

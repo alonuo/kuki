@@ -69,14 +69,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn print_cli_help() {
     println!(
-        "user-panel-backend\n\n\
+        "yunmu\n\n\
          用法：\n  \
-           user-panel-backend [serve]               启动面板服务（默认）\n  \
-           user-panel-backend backup <文件.json>     导出整库 JSON 备份到文件\n  \
-           user-panel-backend restore <文件>         从 JSON 备份或 SQL 文件恢复数据（自动识别格式）\n  \
-           user-panel-backend help                  显示本帮助\n\n\
+           yunmu [serve]               启动面板服务（默认）\n  \
+           yunmu backup <文件.json>     导出整库 JSON 备份到文件\n  \
+           yunmu restore <文件>         从 JSON 备份或 SQL 文件恢复数据（自动识别格式）\n  \
+           yunmu help                  显示本帮助\n\n\
          数据库连接：优先使用 DATABASE_URL；未设置时按 PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE\n\
-         自动对接本机 PostgreSQL（默认 127.0.0.1:5432、用户 postgres、库 user_panel；库不存在时自动创建）。"
+         自动对接本机 PostgreSQL（默认 127.0.0.1:5432、用户 postgres、库 yunmu；库不存在时自动创建）。"
     );
 }
 
@@ -94,7 +94,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         frontend_dist = %config.frontend_dist,
         database = %config::mask_database_url(&config.database_url),
         db_source = %config.db_source,
-        "starting user-panel backend"
+        "starting yunmu backend"
     );
 
     let pool = connect_pool(&config).await?;
@@ -146,7 +146,7 @@ async fn connect_pool(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::erro
     let opts = config
         .database_url
         .parse::<PgConnectOptions>()?
-        .application_name("user-panel");
+        .application_name("yunmu");
     match PgPoolOptions::new()
         .max_connections(10)
         .connect_with(opts.clone())
@@ -154,7 +154,7 @@ async fn connect_pool(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::erro
     {
         Ok(pool) => Ok(pool),
         Err(err) if is_missing_database(&err) => {
-            let db_name = opts.get_database().unwrap_or("user_panel").to_string();
+            let db_name = opts.get_database().unwrap_or("yunmu").to_string();
             if !config::can_auto_create_database(&db_name) {
                 return Err(format!(
                     "数据库 '{db_name}' 不存在，且该名称属于保留库名，不会自动创建（也不会改动服务器上任何已有数据库）；请手动创建该库，或在「数据库管理 → 连接设置」/ 环境变量中改用其他库名"
@@ -194,7 +194,7 @@ async fn create_database(
         let admin_opts = opts
             .clone()
             .database(maintenance)
-            .application_name("user-panel");
+            .application_name("yunmu");
         match PgPoolOptions::new()
             .max_connections(1)
             .connect_with(admin_opts)
@@ -231,10 +231,10 @@ async fn create_database(
 
 // ============================ 命令行：备份 / 恢复 ============================
 
-/// `user-panel-backend backup <文件.json>`：导出整库 JSON 备份（与面板「下载完整备份」格式相同）。
+/// `yunmu backup <文件.json>`：导出整库 JSON 备份（与面板「下载完整备份」格式相同）。
 async fn cli_backup(file: Option<&String>) -> Result<(), Box<dyn std::error::Error>> {
     let Some(path) = file else {
-        eprintln!("用法：user-panel-backend backup <输出文件.json>");
+        eprintln!("用法：yunmu backup <输出文件.json>");
         std::process::exit(2);
     };
     let config = Config::from_env()?;
@@ -254,10 +254,10 @@ async fn cli_backup(file: Option<&String>) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-/// `user-panel-backend restore <文件>`：自动识别 JSON 备份（面板导出）或 SQL 文件并恢复数据。
+/// `yunmu restore <文件>`：自动识别 JSON 备份（面板导出）或 SQL 文件并恢复数据。
 async fn cli_restore(file: Option<&String>) -> Result<(), Box<dyn std::error::Error>> {
     let Some(path) = file else {
-        eprintln!("用法：user-panel-backend restore <备份文件.json | 导出文件.sql>");
+        eprintln!("用法：yunmu restore <备份文件.json | 导出文件.sql>");
         std::process::exit(2);
     };
     let content =
@@ -280,7 +280,7 @@ async fn cli_restore(file: Option<&String>) -> Result<(), Box<dyn std::error::Er
 async fn no_frontend() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        "user-panel API 正在运行，但前端尚未构建。请在 frontend/ 目录执行 `trunk build`，并确保 FRONTEND_DIST 指向 frontend/dist。",
+        "yunmu API 正在运行，但前端尚未构建。请在 frontend/ 目录执行 `trunk build`，并确保 FRONTEND_DIST 指向 frontend/dist。",
     )
 }
 

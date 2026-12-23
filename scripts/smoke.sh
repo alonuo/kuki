@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # 冒烟测试：假定已设置 DATABASE_URL / ADMIN_USERNAME / ADMIN_PASSWORD / EXPOSE_RESET_TOKEN=true
-# 依赖：curl、jq、已编译的 ./target/debug/user-panel-backend（在 backend/ 目录下执行）
+# 依赖：curl、jq、已编译的 ./target/debug/yunmu（在 backend/ 目录下执行）
 set -euo pipefail
 
 BASE="${BASE_URL:-http://127.0.0.1:3000}"
-LOG="${SMOKE_LOG:-/tmp/user-panel-backend.log}"
+LOG="${SMOKE_LOG:-/tmp/yunmu.log}"
 ADMIN_USER="${ADMIN_USERNAME:-admin}"
 ADMIN_PASS="${ADMIN_PASSWORD:-Admin@12345}"
-BIN="${SMOKE_BIN:-./target/debug/user-panel-backend}"
+BIN="${SMOKE_BIN:-./target/debug/yunmu}"
 JARS="$(mktemp -d)"
 SERVER_PID=""
 
@@ -44,12 +44,12 @@ post_json() { # jar method path json [extra curl args...]
   local jar="$1" method="$2" path="$3" data="$4"
   shift 4
   curl -sS -X "$method" -b "$jar" -c "$jar" \
-    -H "Content-Type: application/json" -H "x-requested-with: user-panel" \
+    -H "Content-Type: application/json" -H "x-requested-with: yunmu" \
     "$@" -d "$data" "$BASE$path"
 }
 api() { # jar method path
   local jar="$1" method="$2" path="$3"
-  curl -sS -X "$method" -b "$jar" -c "$jar" -H "x-requested-with: user-panel" "$BASE$path"
+  curl -sS -X "$method" -b "$jar" -c "$jar" -H "x-requested-with: yunmu" "$BASE$path"
 }
 status_code() { # jar method path [json] [extra curl args...]
   local jar="$1" method="$2" path="$3" data=""
@@ -57,11 +57,11 @@ status_code() { # jar method path [json] [extra curl args...]
   if [ $# -gt 0 ]; then data="$1"; shift; fi
   if [ -n "$data" ]; then
     curl -sS -o /dev/null -w '%{http_code}' -X "$method" -b "$jar" -c "$jar" \
-      -H "Content-Type: application/json" -H "x-requested-with: user-panel" \
+      -H "Content-Type: application/json" -H "x-requested-with: yunmu" \
       "$@" -d "$data" "$BASE$path"
   else
     curl -sS -o /dev/null -w '%{http_code}' -X "$method" -b "$jar" -c "$jar" \
-      -H "x-requested-with: user-panel" "$@" "$BASE$path"
+      -H "x-requested-with: yunmu" "$@" "$BASE$path"
   fi
 }
 expect_eq() {
@@ -713,7 +713,7 @@ expect_eq "$(echo "$ts" | jq -r .ok)" "false" "terminating missing session repor
 # 14h. 备份与恢复（面板 API + CLI 命令；恢复会覆盖表数据含 audit_logs，故最后回补各类 db.* 审计动作）
 TMP_BAK="$(mktemp -d)"
 bk=$(api "$ADMIN_JAR" GET /api/db/backup)
-expect_eq "$(echo "$bk" | jq -r .format)" "user-panel-backup" "backup has format marker"
+expect_eq "$(echo "$bk" | jq -r .format)" "yunmu-backup" "backup has format marker"
 expect_eq "$(echo "$bk" | jq -r .version)" "1" "backup has version"
 expect_eq "$(echo "$bk" | jq -r '[.tables[] | select(.name=="users")] | length')" "1" "backup contains users table"
 expect_eq "$(echo "$bk" | jq -r '[.tables[] | select(.name=="users")][0].columns | index("username") != null')" "true" "backup contains column names"
@@ -743,7 +743,7 @@ post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"DELETE FROM roles WHERE name 
 
 # CLI：backup / restore（与面板相同格式，进程内直连同一 DATABASE_URL）
 "$BIN" backup "$TMP_BAK/cli-backup.json" >/dev/null 2>&1
-expect_eq "$(jq -r .format "$TMP_BAK/cli-backup.json")" "user-panel-backup" "cli backup writes valid json"
+expect_eq "$(jq -r .format "$TMP_BAK/cli-backup.json")" "yunmu-backup" "cli backup writes valid json"
 post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"UPDATE users SET email = '\''restore-cli@example.com'\'' WHERE username = '\''alice'\''","allow_write":true}' >/dev/null
 "$BIN" restore "$TMP_BAK/cli-backup.json" >/dev/null 2>&1
 aftercli=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?q=restore-cli")
@@ -783,20 +783,20 @@ rm -rf "$TMP_BAK"
 # 14i. 自定义 PostgreSQL 对接（连接设置）：测试连接只探测不建库不改数据；保存/清除只写配置文件（重启生效）
 code=$(status_code "$ALICE_JAR" GET /api/db/connection)
 expect_eq "$code" "403" "regular user cannot read connection settings"
-code=$(status_code "$ALICE_JAR" POST /api/db/connection/save '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"postgres"}')
+code=$(status_code "$ALICE_JAR" POST /api/db/connection/save '{"host":"127.0.0.1","port":5432,"database":"yunmu","user":"postgres","password":"postgres"}')
 expect_eq "$code" "403" "regular user cannot save connection settings"
 conn=$(api "$ADMIN_JAR" GET /api/db/connection)
-expect_eq "$(echo "$conn" | jq -r '.database')" "user_panel" "connection info shows current database"
+expect_eq "$(echo "$conn" | jq -r '.database')" "yunmu" "connection info shows current database"
 expect_eq "$(echo "$conn" | jq -r '.host | length > 0')" "true" "connection info shows host"
 expect_eq "$(echo "$conn" | jq -r '.source | length > 0')" "true" "connection info shows source"
 expect_eq "$(echo "$conn" | jq -r '.config_file | endswith("db_connection.json")')" "true" "connection info shows saved config file path"
 expect_eq "$(echo "$conn" | jq -r '.saved == null')" "true" "no saved custom connection initially"
 expect_eq "$(echo "$conn" | jq -r '.ignore_saved')" "false" "saved config is honoured by default"
-tst=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"postgres"}')
+tst=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"yunmu","user":"postgres","password":"postgres"}')
 expect_eq "$(echo "$tst" | jq -r .ok)" "true" "connection test succeeds against current postgres"
 expect_eq "$(echo "$tst" | jq -r .database_exists)" "true" "connection test reports existing database"
 expect_eq "$(echo "$tst" | jq -r '.server_version | length > 0')" "true" "connection test reports server version"
-tst_bad=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"definitely-wrong"}')
+tst_bad=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"yunmu","user":"postgres","password":"definitely-wrong"}')
 expect_eq "$(echo "$tst_bad" | jq -r .ok)" "false" "connection test reports auth failure"
 tst_missing=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"up_probe_never_created","user":"postgres","password":"postgres"}')
 expect_eq "$(echo "$tst_missing" | jq -r .ok)" "true" "connection test reaches server when database missing"
@@ -806,12 +806,12 @@ probe_absent=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"SELECT count(*
 expect_eq "$(echo "$probe_absent" | jq -r '.rows[0].n')" "0" "connection test never creates database"
 code=$(status_code "$ADMIN_JAR" POST /api/db/connection/save '{"host":"","port":5432,"database":"x","user":"postgres","password":""}')
 expect_eq "$code" "400" "invalid custom connection rejected"
-saved=$(post_json "$ADMIN_JAR" POST /api/db/connection/save '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"postgres"}')
+saved=$(post_json "$ADMIN_JAR" POST /api/db/connection/save '{"host":"127.0.0.1","port":5432,"database":"yunmu","user":"postgres","password":"postgres"}')
 expect_eq "$(echo "$saved" | jq -r .ok)" "true" "admin saves custom postgres connection"
 conn2=$(api "$ADMIN_JAR" GET /api/db/connection)
 expect_eq "$(echo "$conn2" | jq -r .saved.host)" "127.0.0.1" "saved connection host persisted"
 expect_eq "$(echo "$conn2" | jq -r .saved.has_password)" "true" "saved connection records password flag without echoing it"
-expect_eq "$(echo "$conn2" | jq -r '.database')" "user_panel" "saving does not switch live connection"
+expect_eq "$(echo "$conn2" | jq -r '.database')" "yunmu" "saving does not switch live connection"
 cleared=$(post_json "$ADMIN_JAR" POST /api/db/connection/clear '{}')
 expect_eq "$(echo "$cleared" | jq -r .ok)" "true" "admin clears saved custom connection"
 expect_eq "$(echo "$cleared" | jq -r .removed)" "true" "saved custom connection file removed"

@@ -1,5 +1,5 @@
 {
-  "name": "user-panel",
+  "name": "yunmu",
   "dockerComposeFile": "docker-compose.yml",
   "service": "workspace",
   "workspaceFolder": "/workspace",

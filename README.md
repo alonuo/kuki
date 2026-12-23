@@ -1,11 +1,11 @@
-# 用户管理面板（user-panel）
+# 云幕（yunmu）
 
-基于 Rust 的全栈用户管理面板：
+云幕（yunmu）是一套基于 Rust 的全栈用户与网盘影音管理面板：
 
 - **后端**：`axum 0.8` + `sqlx 0.8`（PostgreSQL）+ `Argon2` 密码哈希 + 自建数据库会话
 - **前端**：`Leptos 0.6`（CSR / WASM）+ `Trunk`，由后端同源托管静态文件
 - **功能**：登录 / 注册 / 登出、修改密码、忘记密码（重置令牌）、用户增删改查、角色与权限（RBAC）、审计日志
-- **部署**：GitHub Actions 自动编译 / 单元测试 / 冒烟测试 / 推送 GHCR 预构建镜像（`ghcr.io/<owner>/user-panel:latest`），Codespaces 一键开发环境；Docker Compose 一键脚本优先拉取预构建镜像，新手无需本地装 Rust，也无需提前准备 `.env` 与任何 key
+- **部署**：GitHub Actions 自动编译 / 单元测试 / 冒烟测试 / 推送 GHCR 预构建镜像（`ghcr.io/<owner>/yunmu:latest`），Codespaces 一键开发环境；Docker Compose 一键脚本优先拉取预构建镜像，新手无需本地装 Rust，也无需提前准备 `.env` 与任何 key
 
 > 仓库公开时 GitHub Actions 分钟数不限量；私有仓库每月也有 2000 分钟免费额度，通常够用。
 
@@ -20,12 +20,12 @@
 | 审计日志 | 登录成功/失败、注册、登出、密码修改/重置、用户与角色写操作、资源 / 网盘 / 挂载 / STRM / 支付 / 数据库管理等操作，分页查看 |
 | 数据库管理 | 仅 `db:manage` 管理员可见「数据库管理」页：PostgreSQL 概览（版本 / 容量 / 连接 / 表数量）、会话列表与终止、表结构与索引、表数据分页 / 排序 / 模糊搜索、导出 JSON、ANALYZE / VACUUM 维护、SQL 终端（默认只读，勾选后可写，单条语句 + 超时保护），全部操作写入审计日志 |
 | 播放器对接 | 管理员「播放器对接」页配置 Emby 服务器（地址 + 加密存储的 API Key；测试连接 / 媒体库 / 触发扫描 / 正在播放会话）与 Infuse / SenPlayer / Hills / 通用播放器的 URL Scheme 跳转模板；用户「播放器」页为已转存到本人网盘的资源生成**签名播放链接**（HMAC-SHA256 + 有效期），外部播放器免登录访问即实时换取最新网盘直链并 302 跳转；权限码 `player:manage`，相关操作写入审计日志 |
-| 安全 | 所有写请求要求自定义头 `x-requested-with: user-panel`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
+| 安全 | 所有写请求要求自定义头 `x-requested-with: yunmu`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
 
 ## 目录结构
 
 ```
-user-panel/
+yunmu/
 ├─ backend/                 # axum 后端
 │  ├─ migrations/           # sqlx 数据库迁移（启动时自动执行）
 │  └─ src/
@@ -46,23 +46,37 @@ user-panel/
 └─ .env.example
 ```
 
+## 更名说明（user-panel → 云幕 / yunmu）与兼容性
+
+项目已整体更名为 **云幕（yunmu）**：仓库、二进制、镜像、默认数据库名、协议头等全部统一。
+
+- **仓库 / 镜像**：`alonuo/yunmu`；镜像 `ghcr.io/alonuo/yunmu:latest`（旧 `user-panel` 镜像不再更新；首次发布后请到 GitHub Packages 把 `yunmu` 包设为 Public）。
+- **二进制 / 包名**：后端可执行文件 `yunmu`（原 `user-panel-backend`），前端包 `yunmu-frontend`；CI 产物 `yunmu-frontend-dist`、`yunmu-backend-lock`、`yunmu-frontend-lock`。
+- **环境变量 / 协议**：`YUNMU_IMAGE`、`YUNMU_SKIP_PULL`；CSRF 自定义头值 `x-requested-with: yunmu`；会话 Cookie `ym_session`（升级后需重新登录）。
+- **默认数据库**：`yunmu`（Compose 默认账号/密码示例 `yunmu` / `yunmu_change_me`）；Docker Compose 项目名固定为 `yunmu`（默认卷名 `yunmu_pgdata` / `yunmu_appdata` / `yunmu_strm_library`）。
+- **备份格式**：新导出为 `yunmu-backup`；**旧 `user-panel-backup` 的 JSON 备份仍可直接恢复**。
+- **密文兼容**：旧版加密的网盘 CK / Emby API Key（`user-panel-ck-key-v1:` 前缀派生密钥）**可自动解密**，重新加密时改用新前缀；旧签名播放链接会失效（重新生成即可）。
+- **已有部署升级**：
+  - 已有数据库：在 `.env` 显式设置 `DATABASE_URL=.../你的旧库名`（或 `PGDATABASE=user_panel`），或执行 `ALTER DATABASE user_panel RENAME TO yunmu;`（连接用户需有权限）；也可用面板「数据库管理 → 备份与恢复」导出后在新库恢复。
+  - 已有 Compose 数据卷：项目名变更后默认卷名由 `user-panel_*` 变为 `yunmu_*`；可把旧卷数据复制到新卷，或用面板 JSON 备份迁移。
+
 ## 快速开始
 
 ### 最简部署：3 步（推荐；Docker Compose + 预构建镜像，无需本地装 Rust，也无需先准备 `.env` 或任何 key）
 
 前提：装好 Docker（含 `docker compose` 插件）。
 
-1. 克隆仓库：`git clone https://github.com/alonuo/user-panel.git && cd user-panel`
+1. 克隆仓库：`git clone https://github.com/alonuo/yunmu.git && cd yunmu`
 2. 一键启动：`bash scripts/docker-up.sh`（Windows PowerShell：`.\scripts\docker-up.ps1`）
 3. 查看初始管理员密码并打开 <http://localhost:3000> 登录（用户名 `admin`）：`docker compose logs app | grep 随机密码`
 
-脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/user-panel:latest`**（每次 main 分支 CI 自动构建发布，省去几分钟的 Rust 编译）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 打印初始密码。
+脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/yunmu:latest`**（每次 main 分支 CI 自动构建发布，省去几分钟的 Rust 编译）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 打印初始密码。
 
-- 覆盖镜像地址：`USER_PANEL_IMAGE=...`；不想拉镜像、直接本地构建：`USER_PANEL_SKIP_PULL=1 bash scripts/docker-up.sh`。
-- **已有 PostgreSQL？自动对接（不影响已有数据库）**：脚本检测到本机 `127.0.0.1:5432` 可连（含宿主机上以 Docker 容器运行的 postgres / psql 容器）或配置了 `HOST_PG_*` / `USE_HOST_PG=1` 时，会自动改用宿主机数据库（不再启动 `db` 容器，也**不会停止、重建或改动已有容器**）；面板只使用目标库（默认 `user_panel`，缺失时仅新建该库本身并维护自己的表），**不会修改或删除服务器上任何其它已有数据库**。凭据/地址不同时在 `.env` 配置 `HOST_PG_URL` 或 `HOST_PG_HOST` / `HOST_PG_PORT` / `HOST_PG_USER` / `HOST_PG_PASSWORD` / `HOST_PG_DATABASE`；想强制用内置库设 `USE_HOST_PG=0`。部署后可在面板「数据库管理 → 连接设置」查看当前连接并预留自定义对接（重启生效）。
-- **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行 `docker compose exec app user-panel-backend backup /app/data/backup.json` 与 `restore /app/data/backup.json`（也接受 `.sql`）。
-- **首次发布后请到 GitHub 仓库的 Packages 页面把 `user-panel` 包设为 Public**（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）。
-- 预构建镜像目前只发布 `linux/amd64`；ARM 服务器（树莓派等）请用 `USER_PANEL_SKIP_PULL=1` 本地构建。
+- 覆盖镜像地址：`YUNMU_IMAGE=...`；不想拉镜像、直接本地构建：`YUNMU_SKIP_PULL=1 bash scripts/docker-up.sh`。
+- **已有 PostgreSQL？自动对接（不影响已有数据库）**：脚本检测到本机 `127.0.0.1:5432` 可连（含宿主机上以 Docker 容器运行的 postgres / psql 容器）或配置了 `HOST_PG_*` / `USE_HOST_PG=1` 时，会自动改用宿主机数据库（不再启动 `db` 容器，也**不会停止、重建或改动已有容器**）；面板只使用目标库（默认 `yunmu`，缺失时仅新建该库本身并维护自己的表），**不会修改或删除服务器上任何其它已有数据库**。凭据/地址不同时在 `.env` 配置 `HOST_PG_URL` 或 `HOST_PG_HOST` / `HOST_PG_PORT` / `HOST_PG_USER` / `HOST_PG_PASSWORD` / `HOST_PG_DATABASE`；想强制用内置库设 `USE_HOST_PG=0`。部署后可在面板「数据库管理 → 连接设置」查看当前连接并预留自定义对接（重启生效）。
+- **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行 `docker compose exec app yunmu backup /app/data/backup.json` 与 `restore /app/data/backup.json`（也接受 `.sql`）。
+- **首次发布后请到 GitHub 仓库的 Packages 页面把 `yunmu` 包设为 Public**（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）。
+- 预构建镜像目前只发布 `linux/amd64`；ARM 服务器（树莓派等）请用 `YUNMU_SKIP_PULL=1` 本地构建。
 
 ### 方式一：GitHub Codespaces（推荐，无需本地安装）
 
@@ -81,7 +95,7 @@ cd ../backend && cargo run            # 启动后端（自动建表 + 初始化�
 ### 方式二：本地或任意 Linux 环境
 
 ```bash
-# 1. 准备 PostgreSQL，并创建数据库 user_panel
+# 1. 准备 PostgreSQL，并创建数据库 yunmu
 # 2. 配置环境变量
 cp .env.example .env                  # 可选：DATABASE_URL 可留空自动对接本机 PostgreSQL，或按需修改
 
@@ -101,11 +115,11 @@ cd ../backend && cargo run
 ### 方式三：Docker
 
 ```bash
-docker build -t user-panel .
-docker run -d --name user-panel -p 3000:3000 \
-  -e DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/user_panel \
+docker build -t yunmu .
+docker run -d --name yunmu -p 3000:3000 \
+  -e DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/yunmu \
   -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD=Admin@12345 \
-  user-panel
+  yunmu
 ```
 
 ### 方式四：Docker Compose（推荐，一键起 PostgreSQL + 面板）
@@ -117,7 +131,7 @@ docker run -d --name user-panel -p 3000:3000 \
 bash scripts/docker-up.sh          # Windows PowerShell: .\scripts\docker-up.ps1
 
 # 方式 B：手动（不建 .env 也能起，全部走安全默认值）
-docker compose up -d               # 默认拉取预构建镜像（ghcr.io/alonuo/user-panel:latest），无需编译
+docker compose up -d               # 默认拉取预构建镜像（ghcr.io/alonuo/yunmu:latest），无需编译
 # docker compose up -d --build     # 想从本地源码构建（首次需要几分钟）
 docker compose logs app | grep 随机密码   # 取初始管理员（admin）随机密码；设置过 ADMIN_PASSWORD 则用该密码
 ```
@@ -139,8 +153,8 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DATABASE_URL` | 自动对接本机 PostgreSQL | PostgreSQL 连接串（如 `postgres://postgres:postgres@localhost:5432/user_panel`）；**留空**时按 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、`postgres`、库 `user_panel`）自动拼装；目标库不存在会自动创建 |
-| `HOST_PG_URL` | `postgres://postgres:postgres@host.docker.internal:5432/user_panel` | 仅 Compose 宿主机库模式：宿主机 PostgreSQL 连接串（容器内视角）；一键脚本探测到本机 5432 时自动启用 `docker-compose.hostdb.yml` |
+| `DATABASE_URL` | 自动对接本机 PostgreSQL | PostgreSQL 连接串（如 `postgres://postgres:postgres@localhost:5432/yunmu`）；**留空**时按 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、`postgres`、库 `yunmu`）自动拼装；目标库不存在会自动创建 |
+| `HOST_PG_URL` | `postgres://postgres:postgres@host.docker.internal:5432/yunmu` | 仅 Compose 宿主机库模式：宿主机 PostgreSQL 连接串（容器内视角）；一键脚本探测到本机 5432 时自动启用 `docker-compose.hostdb.yml` |
 | `USE_HOST_PG` | `auto` | 仅一键脚本：`auto` 自动探测本机 5432；`0` 强制使用内置 postgres 容器；`1` 强制使用宿主机库 |
 | `PORT` | `3000` | 监听端口 |
 | `APP_ENV` | `development` | `production` 时默认关闭令牌回显并开启 Secure Cookie |
@@ -165,7 +179,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 ## API 一览
 
-所有写请求（POST / PUT / PATCH / DELETE）必须携带 `x-requested-with: user-panel`。认证通过会话 Cookie `up_session`。
+所有写请求（POST / PUT / PATCH / DELETE）必须携带 `x-requested-with: yunmu`。认证通过会话 Cookie `ym_session`。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
@@ -248,9 +262,9 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **CI 三个任务**（`.github/workflows/ci.yml`）：
   1. `backend`：带 PostgreSQL 服务容器 → `cargo build` → `cargo test` → 冒烟脚本（覆盖认证、RBAC、用户/角色 CRUD、密码重置、审计日志、CSRF、自锁保护等 40+ 断言）
   2. `frontend`：安装 trunk → `trunk build --release` 并上传 `frontend/dist`
-  3. `docker`：校验 `docker-compose.yml` 并构建镜像；`main` 分支推送时自动发布 `ghcr.io/<owner>/user-panel:latest` 与 `:<sha>` 到 GHCR（供 `scripts/docker-up.sh` 直接拉取；PR 只构建校验不推送）
+  3. `docker`：校验 `docker-compose.yml` 并构建镜像；`main` 分支推送时自动发布 `ghcr.io/<owner>/yunmu:latest` 与 `:<sha>` 到 GHCR（供 `scripts/docker-up.sh` 直接拉取；PR 只构建校验不推送）
 
-每次成功构建后可在 Actions 的 Artifacts 中下载 `frontend-dist`（含 `index.html`、`*.wasm`、`*.js`、`styles-*.css`），配合任意主机上的后端二进制即可部署。
+每次成功构建后可在 Actions 的 Artifacts 中下载 `yunmu-frontend-dist`（含 `index.html`、`*.wasm`、`*.js`、`styles-*.css`），配合任意主机上的后端二进制（`yunmu`）即可部署。
 
 ## 安全说明与后续可改进项
 
@@ -365,7 +379,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 ## 数据库管理（PostgreSQL，仅 `db:manage` 管理员）
 
 - **入口**：管理员侧边栏「数据库管理」页（`DbAdminPage`；迁移 `0011_db_admin.sql` 新增权限 `db:manage`，默认仅授予 `admin`；后端实现在 `backend/src/db_admin.rs` 与 `backend/src/routes/db.rs`）。
-- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL）；面板连接池设置了 `application_name=user-panel`，能识别并**保护面板自身连接池中的会话**（当前会话与同应用会话都拒绝终止，返回 400），可终止其他外部客户端的会话（`pg_terminate_backend`，前端二次确认）。
+- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL）；面板连接池设置了 `application_name=yunmu`，能识别并**保护面板自身连接池中的会话**（当前会话与同应用会话都拒绝终止，返回 400），可终止其他外部客户端的会话（`pg_terminate_backend`，前端二次确认）。
 - **数据表**：表列表（schema、表名、行数估算、占用空间）→ 点「浏览数据」或「查看结构」展开：
   - 「结构」页签：字段（列名 / 数据类型 / 是否可空 / 默认值 / 主键）与索引定义；
   - 「数据」页签：分页（每页 30 / 50 / 100 行，后端上限 100）、按任意列升 / 降序排序（排序列必须存在于系统表）、任意列模糊搜索（`列::text ILIKE '%关键词%'`）、显示真实 `count(*)` 与总页数；
@@ -378,15 +392,15 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 ### 备份与恢复（面板 + 命令行）
 
 - **面板**：管理员「数据库管理 → 备份与恢复」页签：
-  - 「下载完整备份（JSON）」：`GET /api/db/backup`，导出所有用户表（按外键依赖排序，含列名与全部行）为一个 JSON 文件（`format: "user-panel-backup"`、`version: 1`、`created_at`、`database`、`tables[]`）；文件包含密码哈希、网盘 CK 密文等敏感数据，请妥善保管。
+  - 「下载完整备份（JSON）」：`GET /api/db/backup`，导出所有用户表（按外键依赖排序，含列名与全部行）为一个 JSON 文件（`format: "yunmu-backup"`、`version: 1`、`created_at`、`database`、`tables[]`）；文件包含密码哈希、网盘 CK 密文等敏感数据，请妥善保管。
   - 「上传并恢复」：选择 `.json` 备份或 `.sql` 文件 → 勾选确认 → `POST /api/db/restore`（`{ "content": "...", "format": "auto|json|sql" }`，单次上限 64 MB）。JSON 备份为**覆盖式恢复**：单个事务内按「子表→父表」`DELETE`、再按「父表→子表」用 `jsonb_populate_recordset` 整表回灌（只保留目标库当前存在的列，目标库缺失的表跳过），提交后逐表把自增序列 `setval` 到 `MAX(列)+1`，避免恢复后主键冲突；任一步失败整体回滚。SQL 文件用简单查询协议一次执行多条语句（`pg_dump --clean --if-exists --no-owner --no-privileges --inserts` 导出可用；默认的 `COPY ... FROM stdin` 文本格式不可直接执行，会返回带提示的 400）。
 - **命令行**（与面板相同的备份格式，直连 `DATABASE_URL` 或自动探测的本机 PostgreSQL）：
-  - `docker compose exec app user-panel-backend backup /app/data/backup.json`（本机二进制同理：`user-panel-backend backup backup.json`）
-  - `docker compose exec app user-panel-backend restore /app/data/backup.json`（也接受 `.sql` 文件；恢复前会自动执行数据库迁移，空库也能恢复）
-  - `user-panel-backend help` 查看全部子命令。
+  - `docker compose exec app yunmu backup /app/data/backup.json`（本机二进制同理：`yunmu backup backup.json`）
+  - `docker compose exec app yunmu restore /app/data/backup.json`（也接受 `.sql` 文件；恢复前会自动执行数据库迁移，空库也能恢复）
+  - `yunmu help` 查看全部子命令。
 - **自动对接本机已有 PostgreSQL**：
-  - 后端：`DATABASE_URL` 留空时按 libpq 约定读取 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、用户 `postgres`、库 `user_panel`）；若目标库不存在（SQLSTATE `3D000`），会自动连接维护库 `postgres` / `template1` 执行 `CREATE DATABASE "user_panel"` 后重试，**无需手动建库**；启动日志会打印脱敏后的连接目标。
-  - Docker Compose：`scripts/docker-up.sh` / `.ps1` 会探测 `127.0.0.1:5432` 是否可连（或读取 `.env` 的 `HOST_PG_URL` / `USE_HOST_PG`）：检测到已有 PostgreSQL 就自动加载 `docker-compose.hostdb.yml`（面板通过 `host.docker.internal` 连宿主机库、不再启动 `db` 容器、缺库自动创建）；未检测到则使用内置 postgres 容器。宿主机 PostgreSQL 需允许 Docker 网桥连接（`listen_addresses` 与 `pg_hba.conf`）；用户名/密码不同时在 `.env` 设置 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/user_panel`，`USE_HOST_PG=0` 可强制使用内置容器。
+  - 后端：`DATABASE_URL` 留空时按 libpq 约定读取 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、用户 `postgres`、库 `yunmu`）；若目标库不存在（SQLSTATE `3D000`），会自动连接维护库 `postgres` / `template1` 执行 `CREATE DATABASE "yunmu"` 后重试，**无需手动建库**；启动日志会打印脱敏后的连接目标。
+  - Docker Compose：`scripts/docker-up.sh` / `.ps1` 会探测 `127.0.0.1:5432` 是否可连（或读取 `.env` 的 `HOST_PG_URL` / `USE_HOST_PG`）：检测到已有 PostgreSQL 就自动加载 `docker-compose.hostdb.yml`（面板通过 `host.docker.internal` 连宿主机库、不再启动 `db` 容器、缺库自动创建）；未检测到则使用内置 postgres 容器。宿主机 PostgreSQL 需允许 Docker 网桥连接（`listen_addresses` 与 `pg_hba.conf`）；用户名/密码不同时在 `.env` 设置 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/yunmu`，`USE_HOST_PG=0` 可强制使用内置容器。
   - 迁移数据到新机器：旧机「下载完整备份」或 `backup` 命令 → 新机启动面板（自动建库 + 迁移）→ 面板「上传并恢复」或 `restore` 命令 → 完成（用户、角色、资源、网盘 CK 密文、STRM 任务、支付订单等全部数据都会恢复）。
 - **审计**：`db.backup`（导出整库）、`db.restore`（恢复成功，含格式与表/行数）、`db.restore_failed`（恢复失败原因）都会写入审计日志；注意恢复 JSON 备份会把 `audit_logs` 表也一起带回备份时刻的状态。
 
@@ -394,7 +408,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 - **安全边界（重点）**：
   - 自动探测与自动对接**只读取连接信息**，不会停止/重建宿主机上的 PostgreSQL 服务或 Docker 容器，也不会修改或删除服务器上任何已有数据库；
-  - 只有目标库（默认 `user_panel`，可用 `HOST_PG_DATABASE` / 连接串 / 面板自定义）不存在时，才会连接维护库 `postgres` / `template1` 执行一次 `CREATE DATABASE "目标库"`；`postgres` / `template0` / `template1` 等保留库名被显式拒绝（`can_auto_create_database`），不会尝试创建或写入系统库；
+  - 只有目标库（默认 `yunmu`，可用 `HOST_PG_DATABASE` / 连接串 / 面板自定义）不存在时，才会连接维护库 `postgres` / `template1` 执行一次 `CREATE DATABASE "目标库"`；`postgres` / `template0` / `template1` 等保留库名被显式拒绝（`can_auto_create_database`），不会尝试创建或写入系统库；
   - 面板数据库管理的「测试连接」是纯只读探测（`SELECT current_setting(...)`），目标库缺失时也不会创建它（冒烟测试会验证探测后 `pg_database` 中仍不存在该库）；
   - 面板连接到的数据库里只运行面板自己的迁移与业务表；不会对其它库或其它 schema 的表做任何操作。
 - **宿主机是 Docker 版 psql / postgres 容器时**：只要该容器把 5432 映射到宿主机（`docker run -p 5432:5432 postgres` 或 Compose 端口映射），一键脚本会探测到 `127.0.0.1:5432`（并列出检测到的 PostgreSQL 容器供确认），面板容器通过 `host.docker.internal:5432`（Linux 用 `extra_hosts: host-gateway`）对接该数据库；不会操作/重启该容器。若该容器未映射端口，请把 `HOST_PG_HOST` 设为可访问的地址（或让两个 Compose 项目共享网络后填容器名）并使用其真实用户名/密码/库名。
@@ -402,7 +416,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
   - 分项：`HOST_PG_HOST`、`HOST_PG_PORT`、`HOST_PG_USER`、`HOST_PG_PASSWORD`、`HOST_PG_DATABASE`（任一非空即启用宿主机/外部库模式；`docker-compose.hostdb.yml` 会把这些转成后端识别的 `PG*` 与空 `DATABASE_URL`）；
   - 完整连接串：`HOST_PG_URL=postgres://用户:密码@主机:端口/库名`（优先于分项）；
   - 开关：`USE_HOST_PG=0` 强制内置 postgres 容器；`USE_HOST_PG=1` 强制对接宿主机/外部库；`auto`（默认）探测 `127.0.0.1:5432`；`IGNORE_SAVED_DB=1` 忽略面板保存的自定义连接。
-- **面板「数据库管理 → 连接设置」**：显示当前连接来源（`saved` 面板保存 > `env` `DATABASE_URL` > `pg_env` `PG*` > `default` 默认本机）、目标主机/库/用户、配置文件路径、是否允许自动建库；提供主机 / 端口 / 数据库 / 用户名 / 密码表单与「测试连接」「保存自定义连接（重启后生效）」「清除自定义连接」。保存只写 `{DATA_DIR}/db_connection.json`（Unix 权限 0600；密码只落盘、不回显，接口仅返回 `has_password`），**不会热切换正在使用的连接**，重启面板后生效；重启后若配置不可用，删除该文件或设置 `IGNORE_SAVED_DB=1` 即可恢复。命令行 `user-panel-backend backup/restore` 也遵循相同的连接来源顺序。
+- **面板「数据库管理 → 连接设置」**：显示当前连接来源（`saved` 面板保存 > `env` `DATABASE_URL` > `pg_env` `PG*` > `default` 默认本机）、目标主机/库/用户、配置文件路径、是否允许自动建库；提供主机 / 端口 / 数据库 / 用户名 / 密码表单与「测试连接」「保存自定义连接（重启后生效）」「清除自定义连接」。保存只写 `{DATA_DIR}/db_connection.json`（Unix 权限 0600；密码只落盘、不回显，接口仅返回 `has_password`），**不会热切换正在使用的连接**，重启面板后生效；重启后若配置不可用，删除该文件或设置 `IGNORE_SAVED_DB=1` 即可恢复。命令行 `yunmu backup/restore` 也遵循相同的连接来源顺序。
 - **相关接口**：`GET /api/db/connection`、`POST /api/db/connection/test`、`POST /api/db/connection/save`、`POST /api/db/connection/clear`（均需 `db:manage`；测试与保存/清除都会写审计日志）。
 
 ## 播放器对接（Emby / Infuse / SenPlayer / Hills / 通用）

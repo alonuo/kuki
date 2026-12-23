@@ -79,7 +79,7 @@ fn percent_encode(input: &str) -> String {
 /// 1. 显式 `DATABASE_URL` 优先；
 /// 2. 未设置时按 libpq 约定的 `PG*` 环境变量自动对接本机 PostgreSQL：
 ///    `PGHOST` 默认 `127.0.0.1`、`PGPORT` 默认 `5432`、`PGUSER` 默认 `postgres`、
-///    `PGPASSWORD` 默认空、`PGDATABASE` 默认 `user_panel`。
+///    `PGPASSWORD` 默认空、`PGDATABASE` 默认 `yunmu`。
 pub fn resolve_database_url(
     explicit: Option<String>,
     pg_host: Option<String>,
@@ -97,7 +97,7 @@ pub fn resolve_database_url(
         .parse()
         .map_err(|_| format!("PGPORT 不是合法端口：{port_raw}"))?;
     let user = pg_user.unwrap_or_else(|| "postgres".to_string());
-    let database = pg_database.unwrap_or_else(|| "user_panel".to_string());
+    let database = pg_database.unwrap_or_else(|| "yunmu".to_string());
     let password = pg_password.unwrap_or_default();
     let user_enc = percent_encode(&user);
     let auth = if password.is_empty() {
@@ -595,7 +595,7 @@ mod tests {
 
     #[test]
     fn secret_file_is_generated_then_reused() {
-        let dir = std::env::temp_dir().join(format!("up_cfg_test_{}", rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!("ym_cfg_test_{}", rand::random::<u32>()));
         let path = dir.join("nested").join("ck_encryption_key");
         let first = load_or_create_secret_file(&path).expect("generate secret file");
         assert_eq!(first.len(), 64);
@@ -623,7 +623,7 @@ mod tests {
         assert_eq!(explicit, "postgres://u:p@db:5432/x");
         // 未设置时按 PG* 自动对接本机 PostgreSQL
         let auto = resolve_database_url(None, None, None, None, None, None).unwrap();
-        assert_eq!(auto, "postgres://postgres@127.0.0.1:5432/user_panel");
+        assert_eq!(auto, "postgres://postgres@127.0.0.1:5432/yunmu");
         let custom = resolve_database_url(
             None,
             Some("db.local".to_string()),
@@ -650,18 +650,18 @@ mod tests {
             resolve_database_url(None, Some("::1".to_string()), None, None, None, None).unwrap();
         assert!(ipv6.starts_with("postgres://postgres@[::1]:5432/"));
         assert_eq!(
-            mask_database_url("postgres://postgres:secret@db:5432/user_panel"),
-            "postgres://postgres:***@db:5432/user_panel"
+            mask_database_url("postgres://postgres:secret@db:5432/yunmu"),
+            "postgres://postgres:***@db:5432/yunmu"
         );
         assert_eq!(
-            mask_database_url("postgres://postgres@127.0.0.1:5432/user_panel"),
-            "postgres://postgres@127.0.0.1:5432/user_panel"
+            mask_database_url("postgres://postgres@127.0.0.1:5432/yunmu"),
+            "postgres://postgres@127.0.0.1:5432/yunmu"
         );
     }
 
     #[test]
     fn saved_db_config_roundtrip_and_priority() {
-        let dir = std::env::temp_dir().join(format!("up_cfg_db_{}", rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!("ym_cfg_db_{}", rand::random::<u32>()));
         let path = saved_db_config_path(&dir.to_string_lossy());
         // 无保存配置：优先 DATABASE_URL
         let (url, src) = resolve_database_source(
@@ -695,7 +695,7 @@ mod tests {
         let (url3, src3) =
             resolve_database_source(path.clone(), false, None, None, None, None, None, None)
                 .unwrap();
-        assert_eq!(url3, "postgres://postgres@127.0.0.1:5432/user_panel");
+        assert_eq!(url3, "postgres://postgres@127.0.0.1:5432/yunmu");
         assert_eq!(src3, "default");
 
         // 保存自定义连接 → 重启后优先使用保存的配置
@@ -746,12 +746,12 @@ mod tests {
         let bad = SavedDbConfig {
             host: " ".to_string(),
             port: 5432,
-            database: "user_panel".to_string(),
+            database: "yunmu".to_string(),
             user: "postgres".to_string(),
             password: String::new(),
         };
         assert!(validate_saved_db_config(&bad).is_err());
-        assert!(can_auto_create_database("user_panel"));
+        assert!(can_auto_create_database("yunmu"));
         assert!(can_auto_create_database("panel_db-1"));
         assert!(!can_auto_create_database("postgres"));
         assert!(!can_auto_create_database("template1"));

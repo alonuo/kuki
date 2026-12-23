@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # 一键启动（Docker Compose）：自动从 .env.example 生成 .env（若不存在），优先拉取 GHCR 预构建镜像并启动；
 # 若本机已有 PostgreSQL（127.0.0.1:5432 可连，含以 Docker 容器方式运行的 psql/postgres）或配置了 HOST_PG_* / USE_HOST_PG=1，
-# 会自动对接该数据库（不再启动 db 容器）。面板只会使用/按需新建目标库（默认 user_panel），不会修改或删除任何已有数据库。
+# 会自动对接该数据库（不再启动 db 容器）。面板只会使用/按需新建目标库（默认 yunmu），不会修改或删除任何已有数据库。
 # 否则使用 Compose 内置 postgres 容器。拉取镜像失败时自动回退本地构建。最后提示初始管理员密码。
 # 用法：bash scripts/docker-up.sh [docker compose up 的额外参数]
 # 环境变量 / .env：
-#   USER_PANEL_SKIP_PULL=1   跳过拉取，直接本地构建（首次需几分钟）
-#   USER_PANEL_IMAGE=...     覆盖镜像地址（默认 ghcr.io/alonuo/user-panel:latest）
+#   YUNMU_SKIP_PULL=1   跳过拉取，直接本地构建（首次需几分钟）
+#   YUNMU_IMAGE=...     覆盖镜像地址（默认 ghcr.io/alonuo/yunmu:latest）
 #   USE_HOST_PG=0            禁用宿主机/外部库对接（始终使用内置 db 容器）；=1 强制对接；auto（默认）自动探测 127.0.0.1:5432
 #   HOST_PG_URL=...          完整连接串（容器内视角），优先生效
 #   HOST_PG_HOST / HOST_PG_PORT / HOST_PG_USER / HOST_PG_PASSWORD / HOST_PG_DATABASE  分项连接参数
@@ -34,7 +34,7 @@ HOST_PG_PORT_V="${HOST_PG_PORT:-$(env_file_value HOST_PG_PORT)}"
 HOST_PG_USER_V="${HOST_PG_USER:-$(env_file_value HOST_PG_USER)}"
 HOST_PG_PASSWORD_V="${HOST_PG_PASSWORD:-$(env_file_value HOST_PG_PASSWORD)}"
 HOST_PG_DATABASE_V="${HOST_PG_DATABASE:-$(env_file_value HOST_PG_DATABASE)}"
-PG_TARGET_DB="${HOST_PG_DATABASE_V:-user_panel}"
+PG_TARGET_DB="${HOST_PG_DATABASE_V:-yunmu}"
 
 host_pg_port() {
   local port="${PGPORT:-5432}"
@@ -85,16 +85,16 @@ compose() {
   fi
 }
 
-if [ "${USER_PANEL_SKIP_PULL:-0}" = "1" ]; then
-  echo "USER_PANEL_SKIP_PULL=1：跳过拉取预构建镜像，直接本地构建（首次需要几分钟）…"
-  export USER_PANEL_IMAGE="${USER_PANEL_IMAGE:-user-panel:local}"
+if [ "${YUNMU_SKIP_PULL:-0}" = "1" ]; then
+  echo "YUNMU_SKIP_PULL=1：跳过拉取预构建镜像，直接本地构建（首次需要几分钟）…"
+  export YUNMU_IMAGE="${YUNMU_IMAGE:-yunmu:local}"
   compose up -d --build "$@"
 elif compose pull app; then
   echo "已拉取预构建镜像，直接启动（无需本地编译 Rust）…"
   compose up -d --no-build "$@"
 else
   echo "拉取预构建镜像失败（可能网络受限、GHCR 包尚未设为 Public 或架构不匹配），改为本地构建（首次需要几分钟）…"
-  export USER_PANEL_IMAGE="${USER_PANEL_IMAGE:-user-panel:local}"
+  export YUNMU_IMAGE="${YUNMU_IMAGE:-yunmu:local}"
   compose up -d --build "$@"
 fi
 

@@ -29,7 +29,7 @@ pub fn reset_email_body(username: &str, token: &str, base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
     format!(
         "{username}，你好：\n\n\
-         我们收到了你在「用户管理面板」的密码重置申请。请在 30 分钟内完成重置：\n\n\
+         我们收到了你在「云幕」的密码重置申请。请在 30 分钟内完成重置：\n\n\
          1. 打开面板：{base}\n\
          2. 进入「登录 → 忘记密码」\n\
          3. 粘贴下面的重置令牌，并设置新密码：\n\n\
@@ -52,7 +52,7 @@ pub fn build_reset_email(
     Message::builder()
         .from(from)
         .to(to)
-        .subject("【用户管理面板】重置密码")
+        .subject("【云幕】重置密码")
         .header(ContentType::TEXT_PLAIN)
         .body(body)
         .map_err(|e| ApiError::internal(format!("构造重置密码邮件失败：{e}")))
@@ -96,7 +96,7 @@ mod tests {
             port: 465,
             username: "noreply@example.com".into(),
             password: "secret".into(),
-            from: "用户管理面板 <noreply@example.com>".into(),
+            from: "云幕 <noreply@example.com>".into(),
             tls: "tls".into(),
         }
     }

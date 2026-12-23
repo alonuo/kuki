@@ -19,16 +19,16 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: user_panel
+          POSTGRES_DB: yunmu
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d user_panel"
+          --health-cmd "pg_isready -U postgres -d yunmu"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
     env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/user_panel
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/yunmu
       APP_ENV: development
       PORT: "3000"
       ADMIN_USERNAME: admin
@@ -59,7 +59,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-lock
+          name: yunmu-backend-lock
           path: backend/Cargo.lock
           if-no-files-found: ignore
 
@@ -85,13 +85,13 @@ jobs:
       - name: 上传前端产物
         uses: actions/upload-artifact@v4
         with:
-          name: frontend-dist
+          name: yunmu-frontend-dist
           path: frontend/dist
       - name: 上传 Cargo.lock
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: frontend-lock
+          name: yunmu-frontend-lock
           path: frontend/Cargo.lock
           if-no-files-found: ignore
 

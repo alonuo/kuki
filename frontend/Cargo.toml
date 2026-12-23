@@ -1,8 +1,8 @@
 [package]
-name = "user-panel-frontend"
+name = "yunmu-frontend"
 version = "0.1.0"
 edition = "2021"
-description = "用户管理面板前端：Leptos (CSR) + WASM + Trunk"
+description = "云幕前端：Leptos (CSR) + WASM + Trunk"
 
 [dependencies]
 leptos = { version = "0.6", features = ["csr"] }

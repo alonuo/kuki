@@ -199,7 +199,7 @@ fn LoginPage() -> impl IntoView {
                 <div class="brand">
                     <div class="brand-logo">"U"</div>
                     <div>
-                        <h1>"用户管理面板"</h1>
+                        <h1>"云幕"</h1>
                         <p class="muted">"Rust · axum · PostgreSQL · Leptos"</p>
                     </div>
                 </div>
@@ -355,7 +355,7 @@ fn Shell(me: Me) -> impl IntoView {
             <aside class="sidebar">
                 <div class="side-brand">
                     <div class="brand-logo small">"U"</div>
-                    <span>"用户管理面板"</span>
+                    <span>"云幕"</span>
                 </div>
                 <nav class="nav">
                     {can_media.then(|| view! {

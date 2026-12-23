@@ -819,8 +819,10 @@ pub async fn run_query(pool: &PgPool, sql: &str, allow_write: bool) -> Result<Qu
 
 // ============================ 备份 / 恢复 ============================
 
-pub const BACKUP_FORMAT: &str = "user-panel-backup";
+pub const BACKUP_FORMAT: &str = "yunmu-backup";
 pub const BACKUP_VERSION: u32 = 1;
+/// 旧名 user-panel 时期的备份格式标识（仅恢复时兼容识别）。
+const BACKUP_FORMAT_LEGACY: &str = "user-panel-backup";
 const MAX_RESTORE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -957,7 +959,7 @@ pub async fn create_backup(pool: &PgPool) -> Result<BackupFile, ApiError> {
     Ok(BackupFile {
         format: BACKUP_FORMAT.to_string(),
         version: BACKUP_VERSION,
-        app: "user-panel".to_string(),
+        app: "yunmu".to_string(),
         created_at: Utc::now(),
         database,
         tables,
@@ -995,9 +997,9 @@ pub async fn restore_backup_json(pool: &PgPool, content: &str) -> Result<Restore
     let backup: BackupFile = serde_json::from_str(content).map_err(|e| {
         ApiError::bad_request(format!("备份文件解析失败（需要面板导出的 JSON 备份）：{e}"))
     })?;
-    if backup.format != BACKUP_FORMAT {
+    if backup.format != BACKUP_FORMAT && backup.format != BACKUP_FORMAT_LEGACY {
         return Err(ApiError::bad_request(format!(
-            "不是 user-panel 备份文件（format={}）",
+            "不是 yunmu 备份文件（format={}）",
             backup.format
         )));
     }
