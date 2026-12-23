@@ -249,6 +249,7 @@ tr=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/transfer" '{}')
 expect_eq "$(echo "$tr" | jq -r .ok)" "true" "alice transfers 115 media to own drive"
 expect_eq "$(echo "$tr" | jq -r '.remote_file_id | startswith("mock-115-")')" "true" "transfer returns mock remote id"
 expect_eq "$(echo "$tr" | jq -r '.remote_name | length > 0')" "true" "transfer returns remote name"
+expect_eq "$(echo "$tr" | jq -r '.remote_pickcode | startswith("mock-pc-115-")')" "true" "transfer returns mock pickcode"
 ml2=$(api "$ALICE_JAR" GET /api/media)
 expect_eq "$(echo "$ml2" | jq -r '[.[] | select(.provider=="115")][0].remote_name | length > 0')" "true" "media list exposes remote_name after transfer"
 pl=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/play" '{}')

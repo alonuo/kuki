@@ -213,7 +213,28 @@ docker run -d --name user-panel -p 3000:3000 \
 
 - **登录限流**：`backend/src/routes/auth.rs` 的 `check_login_rate_limit` 统计同一来源 IP（优先取 `x-forwarded-for`，其次 `x-real-ip`）在窗口内的 `auth.login_failed` 审计记录，达到 `LOGIN_RATE_LIMIT_MAX`（默认 5）后返回 **429**「登录失败次数过多，请 N 分钟后再试」，窗口由 `LOGIN_RATE_LIMIT_WINDOW_SECS`（默认 600 秒）控制。复用审计表、无需额外存储；部署在反向代理后请确保代理正确设置 `x-forwarded-for`。
 - **真实邮件找回密码**：配置 `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD`（可选 `SMTP_PORT` 默认 465、`SMTP_TLS=tls|starttls|none`、`SMTP_FROM`、`APP_BASE_URL`）后，`POST /api/auth/forgot-password` 通过 `lettre`（Tokio + Rustls）发送包含 30 分钟一次性重置令牌的邮件，响应不再回显令牌；发送失败返回 502。未配置 SMTP 时保持开发回退：令牌写入日志，开发模式默认随响应返回（`EXPOSE_RESET_TOKEN=true`）。
-- **转存到本人网盘**：`POST /api/media/{id}/transfer` 使用当前用户自己的 CK（解密后仅在内存中使用）调用 `cloud_transfer.rs::transfer_share`，把分享链接转存到用户本人网盘，并在 `user_media_receipts` 记录 `remote_file_id / remote_name / transferred_at`，状态置为 `received`；返回 `remote_file_id`、`remote_name` 等。
+- **转存到本人网盘**：`POST /api/media/{id}/transfer` 使用当前用户自己的 CK（解密后仅在内存中使用）调用 `cloud_transfer.rs::transfer_share`，把分享链接转存到用户本人网盘，并在 `user_media_receipts` 记录 `remote_file_id`（115 为新文件 fid；123 为新 FileId）、`remote_name`、`remote_pickcode`（115 取直链用的 pickcode）、`transferred_at`，状态置为 `received`；响应包含 `remote_file_id / remote_name / remote_pickcode`。
 - **直链播放**：`POST /api/media/{id}/play` 要求已转存（receipt 有 `remote_file_id` 且未清理），调用 `play_url` 换取临时播放/下载直链并返回 `{ url, provider, expires_hint, mock }`；过期或接口字段变化时返回 502 明确错误。前端「影视资源」卡片在转存后显示「播放」按钮。
 - **看完清理会删用户自己的网盘副本**：`POST /api/media/{id}/cleanup` 在标记已看完后，若该用户曾转存（`remote_file_id` 非空），先调用 `delete_file` 删除**用户本人网盘**中的副本（只用当前用户 CK；未绑 CK 会提示先绑定），再更新本人 receipt 为 `cleaned`；绝不会删除管理员资源、管理员网盘或其他用户数据，响应包含 `remote_deleted`。
-- **驱动与演示模式**：`CLOUD_DRIVER_MOCK=true`（仅非生产）下，转存/直链/删除使用确定性 mock 实现（`mock-<provider>-<hash>`、`https://mock.cdn.local/.../play.m3u8`），供 CI 冒烟测试覆盖完整流程。**真实 115 / 123 的转存、直链、删除接口集中在 `backend/src/cloud_transfer.rs`，属于对网页端非官方接口的尽力适配（115：`share/snap` + `share/receive` + `files/download` + `files/delete`；123：`share/get` + `share/save` + `file/download_info` + `file/delete`），未在本环境用真实账号验证，字段或路径随官方改版时可能在对应单点函数内调整。**
+- **驱动与演示模式**：`CLOUD_DRIVER_MOCK=true`（仅非生产）下，转存/直链/删除使用确定性 mock 实现（`mock-<provider>-<hash>`、`mock-pc-<provider>-<hash>`、`https://mock.cdn.local/.../play.m3u8`），供 CI 冒烟测试覆盖完整流程。
+
+## 真实驱动对照的开源实现与「官方开放平台」说明
+
+`backend/src/cloud_transfer.rs` 的真实 115 / 123 接口已按目前公开、在维护的开源实现校准（2026 年当前生效版本；均为网页端非官方接口，官方改版时需要同步调整）：
+
+| 能力 | 115（`cloud_transfer.rs`） | 123（`cloud_transfer.rs`） |
+| --- | --- | --- |
+| 分享快照 / 列表 | `GET https://115cdn.com/webapi/share/snap`（失败回退 `webapi.115.com/share/snap`），带 `Referer: https://115cdn.com/s/{code}?password={pwd}&` | `GET https://yun.123pan.com/b/api/share/get`（`shareKey` / `SharePwd`） |
+| 转存 | `POST https://webapi.115.com/share/receive`（form：`share_code / receive_code / file_id / cid`，`cid` 为本人根目录下「面板转存」目录） | `POST https://yun.123pan.com/api/restful/goapi/v1/file/copy/save`（`fileList[]` 批量 + `shareKey` + `sharePwd`），轮询 `copy/save/get?taskID=` 至 `status=2 && errorCode=0` |
+| 新文件解析 | 115 不回传新 ID：转存后轮询目标目录，按 sha1 / 文件名差集找到新文件，取 `fid` 与 `pc`（pickcode） | 123 不回传新 ID：对根目录 `b/api/file/list/new` 做前后差集找到新 FileId |
+| 直链 | `POST https://proapi.115.com/app/chrome/downurl?t=<秒>`，form `data=m115_encrypt({"pickcode":...})`（新增 `backend/src/crypto_m115.rs` 实现 m115 的 XOR + RSA 分段变换），响应 `data` 同 key 解密取 `url.url` | `POST https://yun.123pan.com/b/api/file/download_info`，`DownloadUrl` 的 `params` 为 base64 编码的真实直链 |
+| 删除本人副本 | `POST https://webapi.115.com/rb/delete`，form `fid[0]=<fid>` | `POST https://yun.123pan.com/b/api/file/trash`，body `fileTrashInfoList:[文件对象]`（从根目录列表取） |
+| 鉴权 | 用户 CK（`UID`/`CID`/`SEID`） | 从 CK 中取 `authorToken` / `accessToken` 作为 `Authorization: Bearer`，并在每个请求附加 `signPath(path,"web","3")` 签名 query（CRC32，已用单元测试固定） |
+
+参考来源：AList（`AlistGo/alist`：`drivers/115`、`drivers/115_share`、`drivers/123`、`drivers/123_share`）、OpenList（`OpenListTeam/OpenList` 同名驱动）、115driver（`SheltonZhu/115driver`，含 m115 加密与 `downurl` 协议）、elevengo（`deadblue/elevengo`，含 share/receive 表单字段与 m115 实现）、PowerList（`power721/PowerList`：115/123 分享转存 `share/receive`、`goapi/v1/file/copy/save` 真实抓包实现）。
+
+关于**官方开放平台**：
+
+- 115 开放平台（open.115.com）与 123 云盘开放平台（open.123pan.com）是正式授权渠道，但都需要申请应用（client_id / client_secret）并走 OAuth 授权换取 access_token，且 **115 开放平台没有「接收他人分享」的接口**（AList/PowerList 均如此说明），所以「管理员发资源 → 用户凭 CK 转存」这一流程只能走上面的网页端接口；
+- 开源项目里 `115_open` / `123_open` 走的是开放平台接口，可稳定下载本人网盘文件、按 MD5 秒传，适合后续在用户提供开放平台凭据后作为可选的第二种驱动接入；
+- 真实驱动仍需在部署环境中用真实账号验证一次（CI 只验证 mock 流程与协议解析单元测试）；接口字段变化时，按上表定位到 `cloud_transfer.rs` 对应单点函数修改即可。
