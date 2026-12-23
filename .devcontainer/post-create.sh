@@ -21,6 +21,7 @@ ADMIN_PASSWORD=Admin@12345
 FRONTEND_DIST=frontend/dist
 EXPOSE_RESET_TOKEN=true
 COOKIE_SECURE=false
+CK_ENCRYPTION_KEY=dev-local-cookie-encryption-key-change-me
 EOF
   echo "Created .env for devcontainer (database host: db)"
 fi

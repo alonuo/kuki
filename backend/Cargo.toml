@@ -19,6 +19,8 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
+aes-gcm = "0.10"
+base64 = "0.22"
 
 # 让 debug 构建里 Argon2 哈希也足够快（本地开发登录与测试更顺畅）
 [profile.dev.package.argon2]

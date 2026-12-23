@@ -1,5 +1,7 @@
 use std::env;
 
+use crate::cloud;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
@@ -11,6 +13,8 @@ pub struct Config {
     pub admin_username: Option<String>,
     pub admin_email: String,
     pub admin_password: Option<String>,
+    /// 用于加密网盘 CK 的密钥材料（经 SHA-256 派生为 AES-256 密钥）
+    pub ck_secret: String,
 }
 
 fn env_bool(name: &str) -> Option<bool> {
@@ -45,6 +49,17 @@ impl Config {
             .unwrap_or_else(|| "admin@example.com".into());
         let admin_password = env::var("ADMIN_PASSWORD").ok().filter(|v| !v.is_empty());
 
+        let ck_secret = match env::var("CK_ENCRYPTION_KEY") {
+            Ok(value) if !value.trim().is_empty() => value,
+            _ if is_prod => {
+                return Err(
+                    "生产环境必须设置 CK_ENCRYPTION_KEY（用于加密网盘 Cookie，任意高强度随机字符串）"
+                        .to_string(),
+                )
+            }
+            _ => cloud::DEV_FALLBACK_SECRET.to_string(),
+        };
+
         Ok(Self {
             database_url,
             port,
@@ -55,6 +70,7 @@ impl Config {
             admin_username,
             admin_email,
             admin_password,
+            ck_secret,
         })
     }
 }

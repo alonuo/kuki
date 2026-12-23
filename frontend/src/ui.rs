@@ -1,6 +1,10 @@
 use leptos::*;
 
-use crate::{api, types::*};
+use crate::{
+    api,
+    pages::{CloudPage, MediaAdminPage, MediaPage},
+    types::*,
+};
 
 #[derive(Clone, Copy)]
 pub struct AuthCtx {
@@ -273,6 +277,9 @@ fn LoginPage() -> impl IntoView {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Media,
+    Cloud,
+    MediaAdmin,
     Users,
     Roles,
     Audit,
@@ -283,10 +290,14 @@ enum Page {
 fn Shell(me: Me) -> impl IntoView {
     let ctx = expect_context::<AuthCtx>();
     let perms = me.permissions.clone();
+    let can_media = perms.iter().any(|p| p == "media:read");
+    let can_media_admin = perms.iter().any(|p| p == "media:manage");
     let can_users = perms.iter().any(|p| p == "user:read");
     let can_roles = perms.iter().any(|p| p == "role:manage");
     let can_audit = perms.iter().any(|p| p == "audit:read");
-    let first = if can_users {
+    let first = if can_media {
+        Page::Media
+    } else if can_users {
         Page::Users
     } else if can_roles {
         Page::Roles
@@ -330,6 +341,16 @@ fn Shell(me: Me) -> impl IntoView {
                     <span>"用户管理面板"</span>
                 </div>
                 <nav class="nav">
+                    {can_media.then(|| view! {
+                        <button type="button" class=move || nav_class(Page::Media) on:click=move |_| set_page.set(Page::Media)>
+                            <span class="nav-ico">"🎬"</span>"影视资源"
+                        </button>
+                    })}
+                    {can_media_admin.then(|| view! {
+                        <button type="button" class=move || nav_class(Page::MediaAdmin) on:click=move |_| set_page.set(Page::MediaAdmin)>
+                            <span class="nav-ico">"🎞"</span>"资源管理"
+                        </button>
+                    })}
                     {can_users.then(|| view! {
                         <button type="button" class=move || nav_class(Page::Users) on:click=move |_| set_page.set(Page::Users)>
                             <span class="nav-ico">"👥"</span>"用户管理"
@@ -345,6 +366,9 @@ fn Shell(me: Me) -> impl IntoView {
                             <span class="nav-ico">"📋"</span>"审计日志"
                         </button>
                     })}
+                    <button type="button" class=move || nav_class(Page::Cloud) on:click=move |_| set_page.set(Page::Cloud)>
+                        <span class="nav-ico">"☁"</span>"网盘账号"
+                    </button>
                     <button type="button" class=move || nav_class(Page::Profile) on:click=move |_| set_page.set(Page::Profile)>
                         <span class="nav-ico">"👤"</span>"个人中心"
                     </button>
@@ -360,6 +384,9 @@ fn Shell(me: Me) -> impl IntoView {
             </aside>
             <main class="main">
                 {move || match page.get() {
+                    Page::Media if can_media => view! { <MediaPage/> }.into_view(),
+                    Page::MediaAdmin if can_media_admin => view! { <MediaAdminPage/> }.into_view(),
+                    Page::Cloud => view! { <CloudPage/> }.into_view(),
                     Page::Users if can_users => view! { <UsersPage/> }.into_view(),
                     Page::Roles if can_roles => view! { <RolesPage/> }.into_view(),
                     Page::Audit if can_audit => view! { <AuditPage/> }.into_view(),

@@ -780,3 +780,151 @@ select:focus {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- 影视资源 / 网盘 CK ---------- */
+.reveal-panel {
+  border: 1px solid #bfe8d2;
+  background: #f4fcf8;
+}
+
+.media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.media-card {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.media-cover {
+  height: 150px;
+  background: linear-gradient(135deg, #dfe8ff, #e9f7f1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.media-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.media-cover-fallback {
+  font-size: 26px;
+  font-weight: 800;
+  color: #3b6ef5;
+  opacity: 0.7;
+  letter-spacing: 1px;
+}
+
+.media-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.media-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.media-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.media-desc {
+  font-size: 13px;
+  min-height: 40px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.media-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.badge-115 {
+  background: #e8f3ff;
+  color: #1f6fd0;
+}
+
+.badge-123 {
+  background: #fff0e6;
+  color: #c2621a;
+}
+
+.badge-cat {
+  background: #f1ecff;
+  color: #6a4bd0;
+}
+
+.cloud-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.cloud-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.cloud-head h3 {
+  margin: 0;
+}
+
+.cloud-card .kv {
+  margin-top: 8px;
+}
+
+.cloud-card .field {
+  margin-top: 12px;
+}
+
+textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fff;
+  color: var(--ink);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  resize: vertical;
+  outline: none;
+}
+
+textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(59, 110, 245, 0.15);
+}
+
+.url-cell {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+input[readonly] {
+  background: #f7f9fd;
+}

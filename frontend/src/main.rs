@@ -1,7 +1,7 @@
 mod api;
+mod pages;
 mod types;
 mod ui;
-
 use leptos::*;
 
 use crate::ui::App;

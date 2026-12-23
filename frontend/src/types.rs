@@ -69,3 +69,36 @@ pub struct ForgotResp {
     pub message: String,
     pub reset_token: Option<String>,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CloudAccountDto {
+    pub provider: String,
+    pub masked_cookie: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MediaDto {
+    pub id: i64,
+    pub title: String,
+    pub category: String,
+    pub provider: String,
+    pub description: String,
+    pub poster_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub can_fetch: bool,
+    #[serde(default)]
+    pub share_url: Option<String>,
+    #[serde(default)]
+    pub access_code: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct FetchResp {
+    pub id: i64,
+    pub title: String,
+    pub provider: String,
+    pub share_url: String,
+    pub access_code: String,
+}

@@ -55,3 +55,54 @@ pub struct AuditDto {
     pub ip: String,
     pub created_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudAccountDto {
+    pub provider: String,
+    pub masked_cookie: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 数据库中的影视资源行
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct MediaRow {
+    pub id: i64,
+    pub title: String,
+    pub category: String,
+    pub provider: String,
+    pub share_url: String,
+    pub access_code: String,
+    pub description: String,
+    pub poster_url: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 对外返回的影视资源；分享链接与提取码仅对管理员或通过获取接口返回
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaDto {
+    pub id: i64,
+    pub title: String,
+    pub category: String,
+    pub provider: String,
+    pub description: String,
+    pub poster_url: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    /// 当前用户是否已绑定对应网盘 CK，可调用获取接口
+    pub can_fetch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_code: Option<String>,
+}
+
+/// 通过 CK 获取到的资源明文信息
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchResp {
+    pub id: i64,
+    pub title: String,
+    pub provider: String,
+    pub share_url: String,
+    pub access_code: String,
+}

@@ -1,4 +1,5 @@
 mod audit;
+mod cloud;
 mod auth;
 mod config;
 mod error;
@@ -39,6 +40,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let config = Config::from_env()?;
+
+    if config.ck_secret == cloud::DEV_FALLBACK_SECRET {
+        tracing::warn!(
+            "CK_ENCRYPTION_KEY 未设置，正在使用开发用默认密钥加密网盘 CK；生产环境请务必配置独立密钥"
+        );
+    }
     tracing::info!(
         env = %config.app_env,
         port = config.port,

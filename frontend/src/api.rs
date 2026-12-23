@@ -245,3 +245,96 @@ pub async fn delete_role(id: i64) -> Result<(), String> {
 pub async fn list_audit(page: i64, limit: i64) -> Result<AuditPage, String> {
     get_json(&format!("/api/audit?page={page}&limit={limit}")).await
 }
+
+// ---------------- 网盘 CK ----------------
+
+pub async fn list_cloud_accounts() -> Result<Vec<CloudAccountDto>, String> {
+    get_json("/api/me/cloud").await
+}
+
+pub async fn bind_cloud_cookie(provider: &str, cookie: &str) -> Result<CloudAccountDto, String> {
+    send_json(
+        Request::put(&format!("/api/me/cloud/{provider}")),
+        &serde_json::json!({ "cookie": cookie }),
+    )
+    .await
+}
+
+pub async fn unbind_cloud_cookie(provider: &str) -> Result<(), String> {
+    ok_unit(
+        send_empty::<serde_json::Value>(Request::delete(&format!("/api/me/cloud/{provider}"))).await,
+    )
+}
+
+// ---------------- 影视资源 ----------------
+
+pub async fn list_media(include_secret: bool) -> Result<Vec<MediaDto>, String> {
+    if include_secret {
+        get_json("/api/media?include_secret=true").await
+    } else {
+        get_json("/api/media").await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_media(
+    title: &str,
+    category: &str,
+    provider: &str,
+    share_url: &str,
+    access_code: &str,
+    description: &str,
+    poster_url: &str,
+) -> Result<MediaDto, String> {
+    send_json(
+        Request::post("/api/media"),
+        &serde_json::json!({
+            "title": title,
+            "category": category,
+            "provider": provider,
+            "share_url": share_url,
+            "access_code": access_code,
+            "description": description,
+            "poster_url": poster_url
+        }),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_media(
+    id: i64,
+    title: &str,
+    category: &str,
+    provider: &str,
+    share_url: &str,
+    access_code: &str,
+    description: &str,
+    poster_url: &str,
+) -> Result<MediaDto, String> {
+    send_json(
+        Request::put(&format!("/api/media/{id}")),
+        &serde_json::json!({
+            "title": title,
+            "category": category,
+            "provider": provider,
+            "share_url": share_url,
+            "access_code": access_code,
+            "description": description,
+            "poster_url": poster_url
+        }),
+    )
+    .await
+}
+
+pub async fn delete_media(id: i64) -> Result<(), String> {
+    ok_unit(send_empty::<serde_json::Value>(Request::delete(&format!("/api/media/{id}"))).await)
+}
+
+pub async fn fetch_media(id: i64) -> Result<FetchResp, String> {
+    send_json(
+        Request::post(&format!("/api/media/{id}/fetch")),
+        &serde_json::json!({}),
+    )
+    .await
+}

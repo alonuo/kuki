@@ -1,5 +1,7 @@
 pub mod audit;
 pub mod auth;
+pub mod cloud;
+pub mod media;
 pub mod roles;
 pub mod users;
 
@@ -40,6 +42,17 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/permissions", get(roles::list_permissions))
         .route("/audit", get(audit::list_audit))
+        .route("/me/cloud", get(cloud::list_cloud_accounts))
+        .route(
+            "/me/cloud/{provider}",
+            put(cloud::bind_cloud_cookie).delete(cloud::unbind_cloud_cookie),
+        )
+        .route("/media", get(media::list_media).post(media::create_media))
+        .route(
+            "/media/{id}",
+            put(media::update_media).delete(media::delete_media),
+        )
+        .route("/media/{id}/fetch", post(media::fetch_media))
 }
 
 async fn health() -> Json<serde_json::Value> {

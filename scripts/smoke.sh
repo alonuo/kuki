@@ -81,13 +81,13 @@ expect_eq "$code" "403" "missing csrf header rejected"
 login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
 expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
 expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
-  "audit:read,role:manage,user:read,user:write" "admin has all permissions"
+  "audit:read,media:manage,media:read,role:manage,user:read,user:write" "admin has all permissions"
 
 # 4. 注册 alice（普通用户，自动登录）
 reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
   '{"username":"alice","email":"alice@example.com","password":"Alice@12345"}')
 expect_eq "$(echo "$reg" | jq -r .username)" "alice" "register alice"
-expect_eq "$(echo "$reg" | jq -r '.permissions | length')" "0" "new user has no admin permission"
+expect_eq "$(echo "$reg" | jq -r '.permissions | join(",")')" "media:read" "new user only has media:read"
 
 # 5. 普通用户无权访问用户列表 / 审计日志
 code=$(status_code "$ALICE_JAR" GET /api/users)
@@ -169,6 +169,78 @@ cp=$(post_json "$ALICE_JAR" POST /api/auth/change-password \
   '{"old_password":"Newpass@12345","new_password":"Alice@12345"}')
 expect_eq "$(echo "$cp" | jq -r .ok)" "true" "alice changes own password"
 
+# 14b. 网盘 CK 绑定与影视资源
+cl=$(api "$ALICE_JAR" GET /api/me/cloud)
+expect_eq "$(echo "$cl" | jq -r 'length')" "0" "alice has no bound cloud cookie initially"
+
+code=$(status_code "$ALICE_JAR" POST /api/media '{"title":"未授权资源","provider":"115","share_url":"https://115cdn.com/s/x"}')
+expect_eq "$code" "403" "regular user cannot create media"
+
+m115=$(post_json "$ADMIN_JAR" POST /api/media '{"title":"测试影片A","category":"电影","provider":"115","share_url":"https://115cdn.com/s/abc123","access_code":"a1b2","description":"演示用 115 资源"}')
+M115_ID=$(echo "$m115" | jq -r .id)
+expect_eq "$(echo "$m115" | jq -r .share_url)" "https://115cdn.com/s/abc123" "admin creates 115 media with secret visible"
+m123=$(post_json "$ADMIN_JAR" POST /api/media '{"title":"测试剧集B","category":"剧集","provider":"123","share_url":"https://www.123pan.com/s/xyz789","access_code":"","description":"演示用 123 资源"}')
+M123_ID=$(echo "$m123" | jq -r .id)
+expect_eq "$(echo "$m123" | jq -r .provider)" "123" "admin creates 123 media"
+
+ml=$(api "$ALICE_JAR" GET /api/media)
+expect_eq "$(echo "$ml" | jq -r 'length')" "2" "alice lists media"
+expect_eq "$(echo "$ml" | jq -r '.[0].share_url // "hidden"')" "hidden" "media list hides share_url from regular user"
+expect_eq "$(echo "$ml" | jq -r '[.[] | select(.provider=="115")][0].can_fetch')" "false" "can_fetch false without ck"
+mls=$(api "$ALICE_JAR" GET "/api/media?include_secret=true")
+expect_eq "$(echo "$mls" | jq -r '.[0].share_url // "hidden"')" "hidden" "include_secret ignored for non-manager"
+
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/fetch" '{}')
+expect_eq "$code" "400" "fetch media without ck rejected"
+
+code=$(status_code "$ALICE_JAR" PUT /api/me/cloud/115 '{"cookie":"not-a-cookie"}')
+expect_eq "$code" "400" "malformed 115 cookie rejected"
+code=$(status_code "$ALICE_JAR" PUT /api/me/cloud/115 '{"cookie":"CID=abcdef123456; SEID=xyz789"}')
+expect_eq "$code" "400" "115 cookie missing UID rejected"
+code=$(status_code "$ALICE_JAR" PUT /api/me/cloud/999 '{"cookie":"UID=1; CID=2"}')
+expect_eq "$code" "400" "unknown provider rejected"
+code=$(status_code "$ALICE_JAR" PUT /api/me/cloud/123 '{"cookie":"foo=bar; baz=qux"}')
+expect_eq "$code" "400" "123 cookie without token field rejected"
+
+COOKIE115='UID=12345_A1; CID=abcdef123456; SEID=secret-seid-7890'
+bind=$(post_json "$ALICE_JAR" PUT /api/me/cloud/115 "{\"cookie\":\"$COOKIE115\"}")
+expect_eq "$(echo "$bind" | jq -r .provider)" "115" "alice binds 115 cookie"
+MASKED=$(echo "$bind" | jq -r .masked_cookie)
+test "$MASKED" != "$COOKIE115" && echo "$MASKED" | grep -q '\*\*\*\*' || { echo "FAIL: cookie not masked ($MASKED)"; exit 1; }
+echo "OK: 115 cookie masked as $MASKED"
+expect_eq "$(echo "$bind" | jq -r 'has("cookie") or has("cookie_ciphertext")')" "false" "bind response does not leak cookie"
+
+ml=$(api "$ALICE_JAR" GET /api/media)
+expect_eq "$(echo "$ml" | jq -r '[.[] | select(.provider=="115")][0].can_fetch')" "true" "can_fetch true after binding 115"
+got=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/fetch" '{}')
+expect_eq "$(echo "$got" | jq -r .share_url)" "https://115cdn.com/s/abc123" "fetch 115 media returns share url"
+expect_eq "$(echo "$got" | jq -r .access_code)" "a1b2" "fetch 115 media returns access code"
+expect_eq "$(echo "$got" | jq -r .provider)" "115" "fetch response includes provider"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M123_ID/fetch" '{}')
+expect_eq "$code" "400" "fetch 123 media without 123 ck rejected"
+
+bind2=$(post_json "$ALICE_JAR" PUT /api/me/cloud/123 '{"cookie":"authorToken=abc123token; accessToken=def456token"}')
+expect_eq "$(echo "$bind2" | jq -r .provider)" "123" "alice binds 123 cookie"
+got2=$(post_json "$ALICE_JAR" POST "/api/media/$M123_ID/fetch" '{}')
+expect_eq "$(echo "$got2" | jq -r .share_url)" "https://www.123pan.com/s/xyz789" "fetch 123 media returns share url"
+
+cl=$(api "$ALICE_JAR" GET /api/me/cloud)
+expect_eq "$(echo "$cl" | jq -r 'length')" "2" "alice has two bound cookies"
+echo "$cl" | grep -q 'secret-seid-7890' && { echo "FAIL: full cookie leaked via list"; exit 1; }
+echo "OK: cloud account list masks cookies"
+
+upd=$(post_json "$ADMIN_JAR" PUT "/api/media/$M123_ID" '{"title":"测试剧集B（更新）","category":"剧集"}')
+expect_eq "$(echo "$upd" | jq -r .title)" "测试剧集B（更新）" "admin updates media"
+delm=$(api "$ADMIN_JAR" DELETE "/api/media/$M123_ID")
+expect_eq "$(echo "$delm" | jq -r .ok)" "true" "admin deletes media"
+
+unb=$(api "$ALICE_JAR" DELETE /api/me/cloud/115)
+expect_eq "$(echo "$unb" | jq -r .ok)" "true" "alice unbinds 115 cookie"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/fetch" '{}')
+expect_eq "$code" "400" "fetch 115 media rejected after unbind"
+code=$(status_code "$ALICE_JAR" DELETE "/api/me/cloud/115")
+expect_eq "$code" "404" "unbinding missing cookie returns 404"
+
 # 15. 审计日志
 audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
@@ -195,7 +267,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2=$(api "$ADMIN2_JAR" GET "/api/audit?page=1&limit=100")
-for action in auth.logout user.delete; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch cloud.bind_cookie cloud.unbind_cookie; do
   echo "$audit2" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

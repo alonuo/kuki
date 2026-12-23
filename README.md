@@ -102,6 +102,7 @@ docker run -d --name user-panel -p 3000:3000 \
 | `FRONTEND_DIST` | `frontend/dist` | 前端构建产物目录（相对运行目录） |
 | `EXPOSE_RESET_TOKEN` | 开发模式 `true` | 忘记密码接口是否在响应中返回 `reset_token`（仅限开发调试；生产务必关闭） |
 | `COOKIE_SECURE` | 生产模式 `true` | 会话 Cookie 是否带 `Secure`（HTTPS 部署时开启） |
+| `CK_ENCRYPTION_KEY` | 开发默认值；生产必填 | 加密网盘 CK 的密钥材料（任意高强度随机字符串，经 SHA-256 派生 AES-256 密钥） |
 
 ## API 一览
 
@@ -129,6 +130,14 @@ docker run -d --name user-panel -p 3000:3000 \
 | DELETE | `/api/roles/{id}` | `role:manage` | 删除自定义角色 |
 | GET | `/api/permissions` | `role:manage` | 全部权限码 |
 | GET | `/api/audit?page=&limit=` | `audit:read` | 审计日志（分页） |
+| GET | `/api/me/cloud` | 登录 | 我绑定的网盘 CK 列表（仅脱敏预览） |
+| PUT | `/api/me/cloud/{provider}` | 登录 | 绑定/覆盖 115 或 123 的 CK（`{"cookie":"..."}`），加密存储 |
+| DELETE | `/api/me/cloud/{provider}` | 登录 | 解绑该网盘 CK |
+| GET | `/api/media?include_secret=` | `media:read` | 影视资源列表；`include_secret=true` 仅对 `media:manage` 返回链接/提取码 |
+| POST | `/api/media` | `media:manage` | 发布资源 |
+| PUT | `/api/media/{id}` | `media:manage` | 编辑资源 |
+| DELETE | `/api/media/{id}` | `media:manage` | 删除资源 |
+| POST | `/api/media/{id}/fetch` | `media:read` + 已绑定对应 CK | 获取分享链接与提取码（写入审计日志） |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -151,3 +160,12 @@ docker run -d --name user-panel -p 3000:3000 \
 - 忘记密码目前把令牌写入日志；接入真实邮件服务后即可去掉 `EXPOSE_RESET_TOKEN`
 - 审计日志 IP 取自 `x-forwarded-for` / `x-real-ip` 请求头，部署在可信反向代理后使用
 - 前端尚未做路由持久化（刷新后回到默认页），可按需接入 `leptos_router`
+
+## 网盘 CK 绑定与影视资源
+
+- 普通用户（`user` 角色）默认可访问「影视资源」页并绑定自己的网盘 CK；管理员通过「资源管理」发布资源（标题、分类、网盘类型、分享链接、提取码、海报、简介）。
+- **CK 绑定**：用户在「网盘账号」页粘贴 115 或 123 网盘的浏览器 Cookie：115 需包含 `UID` 与 `CID`/`SEID`；123 需包含登录令牌字段（如 `authorToken` / `accessToken`）。后端仅做格式校验，不访问第三方接口。
+- **加密存储**：CK 使用 AES-256-GCM（随机 nonce）加密后入库，密钥由 `CK_ENCRYPTION_KEY` 经 SHA-256 派生；接口与页面只返回脱敏预览（前 6 位 + `****` + 后 4 位），绝不回显完整 CK。
+- **获取资源**：`POST /api/media/{id}/fetch` 要求当前用户已绑定与资源相同网盘的 CK，否则返回 400「请先绑定…」；成功后返回分享链接与提取码并写入审计日志（`media.fetch`）。资源列表对普通用户隐藏链接与提取码（`?include_secret=true` 仅对 `media:manage` 生效）。
+- **权限**：新增 `media:read`（浏览/获取资源，默认授予 `user` 与 `admin`）与 `media:manage`（发布/编辑/删除资源，仅 `admin`）。
+- **边界与合规**：本功能只负责「资源目录 + CK 安全托管 + 取用鉴权」，不内置任何绕过网盘官方接口的抓取/转存逻辑；请确保发布的资源拥有合法授权，并遵守 115 / 123 网盘的服务条款。如需接入官方开放平台（如 115 开放平台、123 开放平台）实现自动转存/直链，可在 `backend/src/cloud.rs` 中基于已加密保存的 CK 扩展适配器。
