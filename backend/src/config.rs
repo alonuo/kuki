@@ -28,6 +28,15 @@ pub struct Config {
     pub app_base_url: String,
     /// 本地 STRM 媒体库根目录（所有同步任务的 local_dir 都相对它）
     pub strm_root_dir: String,
+    pub alipay_app_id: String,
+    pub alipay_private_key: String,
+    pub alipay_public_key: String,
+    pub alipay_gateway: String,
+    pub epay_gateway: String,
+    pub epay_pid: String,
+    pub epay_key: String,
+    pub pay_mock: bool,
+    pub pay_notify_base_url: String,
 }
 
 fn env_bool(name: &str) -> Option<bool> {
@@ -161,6 +170,39 @@ impl Config {
             .and_then(|v| v.parse::<i64>().ok())
             .map(|v| v.clamp(10, 86_400))
             .unwrap_or(600);
+        // 支付渠道配置：支付宝当面付（公钥模式 RSA2）与易支付兼容网关；演示渠道仅非生产可用
+        let alipay_app_id = env::var("ALIPAY_APP_ID")
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        let alipay_private_key = env::var("ALIPAY_APP_PRIVATE_KEY")
+            .map(|v| normalize_pem_env(&v, true))
+            .unwrap_or_default();
+        let alipay_public_key = env::var("ALIPAY_PUBLIC_KEY")
+            .map(|v| normalize_pem_env(&v, false))
+            .unwrap_or_default();
+        let alipay_gateway = env::var("ALIPAY_GATEWAY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "https://openapi.alipay.com/gateway.do".to_string());
+        let epay_gateway = env::var("EPAY_GATEWAY")
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .unwrap_or_default();
+        let epay_pid = env::var("EPAY_PID")
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        let epay_key = env::var("EPAY_KEY")
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        let pay_mock = env_bool("PAY_MOCK").unwrap_or(false);
+        if pay_mock && is_prod {
+            return Err("生产环境禁止启用 PAY_MOCK（仅用于开发/测试的演示支付渠道）".to_string());
+        }
+        let pay_notify_base_url = env::var("PAY_NOTIFY_BASE_URL")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| app_base_url.clone());
 
         Ok(Self {
             database_url,
@@ -180,6 +222,55 @@ impl Config {
             smtp,
             app_base_url,
             strm_root_dir,
+            alipay_app_id,
+            alipay_private_key,
+            alipay_public_key,
+            alipay_gateway,
+            epay_gateway,
+            epay_pid,
+            epay_key,
+            pay_mock,
+            pay_notify_base_url,
         })
+    }
+
+    pub fn alipay_configured(&self) -> bool {
+        !self.alipay_app_id.trim().is_empty()
+            && !self.alipay_private_key.trim().is_empty()
+            && !self.alipay_public_key.trim().is_empty()
+    }
+
+    pub fn epay_configured(&self) -> bool {
+        !self.epay_gateway.trim().is_empty()
+            && !self.epay_pid.trim().is_empty()
+            && !self.epay_key.trim().is_empty()
+    }
+
+    /// 某个支付渠道是否可用：余额始终可用；支付宝当面付 / 易支付需要对应配置；mock 仅非生产。
+    pub fn pay_channel_enabled(&self, channel: &str) -> bool {
+        match channel {
+            "alipay_f2f" => self.alipay_configured(),
+            "epay" => self.epay_configured(),
+            "balance" => true,
+            "mock" => self.pay_mock,
+            _ => false,
+        }
+    }
+}
+
+/// 环境变量里的 PEM 密钥：支持 `\n` 转义换行；也接受纯 base64（自动补 PEM 头）。
+fn normalize_pem_env(raw: &str, private: bool) -> String {
+    let v = raw.trim().replace("\\n", "\n");
+    if v.contains("-----BEGIN") {
+        return v;
+    }
+    let compact: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return String::new();
+    }
+    if private {
+        format!("-----BEGIN PRIVATE KEY-----\n{compact}\n-----END PRIVATE KEY-----")
+    } else {
+        format!("-----BEGIN PUBLIC KEY-----\n{compact}\n-----END PUBLIC KEY-----")
     }
 }

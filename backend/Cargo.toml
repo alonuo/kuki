@@ -13,7 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 argon2 = "0.5"
 rand = "0.8"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
 hex = "0.4"
 num-bigint = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
@@ -24,6 +24,9 @@ aes-gcm = "0.10"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls-tls", "builder", "hostname"] }
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+qrcode = { version = "0.14", features = ["svg"] }
+md-5 = "0.10"
 
 # 让 debug 构建里 Argon2 哈希也足够快（本地开发登录与测试更顺畅）
 [profile.dev.package.argon2]

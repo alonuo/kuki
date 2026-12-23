@@ -84,7 +84,7 @@ expect_eq "$code" "403" "missing csrf header rejected"
 login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
 expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
 expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
-  "audit:read,cloud:mount,media:manage,media:read,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
+  "audit:read,cloud:mount,media:manage,media:read,pay:manage,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
 
 # 4. 注册 alice（普通用户，自动登录）
 reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
@@ -506,6 +506,118 @@ expect_eq "$code" "400" "fetch 115 media rejected after unbind"
 code=$(status_code "$ALICE_JAR" DELETE "/api/me/cloud/115")
 expect_eq "$code" "404" "unbinding missing cookie returns 404"
 
+# 14f. 支付 / 会员 / 余额（PAY_MOCK=true 演示渠道；支付宝当面付与易支付在 CI 未配置，不请求真实网关）
+code=$(status_code "$ANON_JAR" GET /api/pay/catalog)
+expect_eq "$code" "401" "anonymous cannot read pay catalog"
+cat=$(api "$ALICE_JAR" GET /api/pay/catalog)
+expect_eq "$(echo "$cat" | jq -r '.vip_packages | length >= 1')" "true" "catalog lists default vip packages"
+expect_eq "$(echo "$cat" | jq -r '.topup_packages | length >= 1')" "true" "catalog lists default topup packages"
+expect_eq "$(echo "$cat" | jq -r '.channels.mock')" "true" "mock pay channel enabled in CI"
+expect_eq "$(echo "$cat" | jq -r '.balance_cents')" "0" "alice starts with zero balance"
+expect_eq "$(echo "$cat" | jq -r '.vip_expires_at')" "null" "alice starts without vip"
+TOPUP_ID=$(echo "$cat" | jq -r '[.topup_packages[] | select(.amount_cents==1000)][0].id')
+test -n "$TOPUP_ID" && [ "$TOPUP_ID" != "null" ] || { echo "FAIL: default topup package missing"; exit 1; }
+echo "OK: default topup package exists"
+
+code=$(status_code "$ALICE_JAR" GET /api/pay/vip-packages)
+expect_eq "$code" "403" "regular user cannot manage vip packages"
+code=$(status_code "$ALICE_JAR" GET /api/pay/admin/orders)
+expect_eq "$code" "403" "regular user cannot list all orders"
+code=$(status_code "$ANON_JAR" GET "/api/pay/orders")
+expect_eq "$code" "401" "anonymous cannot list orders"
+code=$(status_code "$ADMIN_JAR" POST /api/pay/vip-packages '{"name":"坏套餐","days":0,"price_cents":100}')
+expect_eq "$code" "400" "vip package rejects invalid days"
+code=$(status_code "$ADMIN_JAR" POST /api/pay/topup-packages '{"label":"坏档位","amount_cents":0}')
+expect_eq "$code" "400" "topup package rejects zero amount"
+
+pkg=$(post_json "$ADMIN_JAR" POST /api/pay/vip-packages '{"name":"测试月卡","days":30,"price_cents":900,"description":"CI 测试套餐","enabled":true,"sort":5}')
+VPKG_ID=$(echo "$pkg" | jq -r .id)
+expect_eq "$(echo "$pkg" | jq -r .price_cents)" "900" "admin creates vip package"
+pkg_upd=$(post_json "$ADMIN_JAR" PUT "/api/pay/vip-packages/$VPKG_ID" '{"name":"测试月卡","days":30,"price_cents":900,"description":"CI 测试套餐（更新）","enabled":true,"sort":5}')
+expect_eq "$(echo "$pkg_upd" | jq -r .description)" "CI 测试套餐（更新）" "admin updates vip package"
+tpkg=$(post_json "$ADMIN_JAR" POST /api/pay/topup-packages '{"label":"测试充值","amount_cents":500,"bonus_cents":50,"enabled":true,"sort":5}')
+TPKG_ID=$(echo "$tpkg" | jq -r .id)
+expect_eq "$(echo "$tpkg" | jq -r .bonus_cents)" "50" "admin creates topup package"
+code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":$TPKG_ID,\"channel\":\"mock\"}")
+expect_eq "$code" "404" "cross-kind package id rejected"
+
+code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":$VPKG_ID,\"channel\":\"balance\"}")
+expect_eq "$code" "400" "balance pay rejected when balance insufficient"
+code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"topup\",\"package_id\":$TOPUP_ID,\"channel\":\"balance\"}")
+expect_eq "$code" "400" "balance channel rejected for topup"
+code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":$VPKG_ID,\"channel\":\"alipay_f2f\"}")
+expect_eq "$code" "400" "unconfigured alipay channel rejected"
+code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":$VPKG_ID,\"channel\":\"epay\"}")
+expect_eq "$code" "400" "unconfigured epay channel rejected"
+code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":999999,\"channel\":\"mock\"}")
+expect_eq "$code" "404" "unknown package rejected"
+
+# 充值订单（mock 渠道）→ 模拟支付 → 余额到账（幂等）
+ord=$(post_json "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"topup\",\"package_id\":$TOPUP_ID,\"channel\":\"mock\"}")
+ORD_NO=$(echo "$ord" | jq -r .order.order_no)
+expect_eq "$(echo "$ord" | jq -r .pay_type)" "mock" "mock topup order created"
+expect_eq "$(echo "$ord" | jq -r .order.status)" "pending" "new order pending"
+expect_eq "$(echo "$ord" | jq -r .order.amount_cents)" "1000" "order amount comes from server package price"
+pending=$(api "$ALICE_JAR" GET "/api/pay/orders/$ORD_NO")
+expect_eq "$(echo "$pending" | jq -r .status)" "pending" "pending order not settled by polling"
+code=$(status_code "$ANON_JAR" GET "/api/pay/orders/$ORD_NO")
+expect_eq "$code" "401" "anonymous cannot view order"
+code=$(status_code "$ANON_JAR" POST "/api/pay/orders/$ORD_NO/mock-pay" '{}')
+expect_eq "$code" "401" "anonymous cannot mock-pay order"
+paid=$(post_json "$ALICE_JAR" POST "/api/pay/orders/$ORD_NO/mock-pay" '{}')
+expect_eq "$(echo "$paid" | jq -r .status)" "paid" "mock payment settles order"
+expect_eq "$(echo "$paid" | jq -r '.trade_no | startswith("MOCK")')" "true" "mock trade no recorded"
+paid2=$(post_json "$ALICE_JAR" POST "/api/pay/orders/$ORD_NO/mock-pay" '{}')
+expect_eq "$(echo "$paid2" | jq -r .status)" "paid" "mock payment idempotent"
+cat2=$(api "$ALICE_JAR" GET /api/pay/catalog)
+expect_eq "$(echo "$cat2" | jq -r .balance_cents)" "1000" "balance credited exactly once (idempotent)"
+expect_eq "$(echo "$cat2" | jq -r '.vip_expires_at')" "null" "topup does not activate vip"
+
+# 余额支付购买 VIP（900 分）→ 余额剩 100，VIP 生效
+vord=$(post_json "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":$VPKG_ID,\"channel\":\"balance\"}")
+expect_eq "$(echo "$vord" | jq -r .order.status)" "paid" "balance pays vip order immediately"
+expect_eq "$(echo "$vord" | jq -r .order.channel)" "balance" "balance channel recorded"
+cat3=$(api "$ALICE_JAR" GET /api/pay/catalog)
+expect_eq "$(echo "$cat3" | jq -r .balance_cents)" "100" "balance deducted by vip price"
+expect_eq "$(echo "$cat3" | jq -r '.vip_expires_at != null')" "true" "vip activated after purchase"
+
+# 再次用 mock 渠道购买 VIP（续费，VIP 到期时间顺延，不动余额）
+vip_mock=$(post_json "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":$VPKG_ID,\"channel\":\"mock\"}")
+VORD2=$(echo "$vip_mock" | jq -r .order.order_no)
+expect_eq "$(echo "$vip_mock" | jq -r .order.status)" "pending" "mock vip order pending"
+vip_paid=$(post_json "$ALICE_JAR" POST "/api/pay/orders/$VORD2/mock-pay" '{}')
+expect_eq "$(echo "$vip_paid" | jq -r .status)" "paid" "mock pays vip order"
+cat4=$(api "$ALICE_JAR" GET /api/pay/catalog)
+expect_eq "$(echo "$cat4" | jq -r .balance_cents)" "100" "vip renewal via mock does not touch balance"
+VIP1=$(echo "$cat3" | jq -r .vip_expires_at)
+VIP2=$(echo "$cat4" | jq -r .vip_expires_at)
+if [ "$VIP1" = "$VIP2" ] || [ "$(printf '%s\n%s\n' "$VIP1" "$VIP2" | sort | tail -n1)" != "$VIP2" ]; then
+  echo "FAIL: vip expiry not extended ($VIP1 -> $VIP2)"; exit 1
+fi
+echo "OK: vip expiry extended after renewal"
+
+# 我的订单 / 管理员订单（含状态过滤）
+myo=$(api "$ALICE_JAR" GET /api/pay/orders)
+expect_eq "$(echo "$myo" | jq -r 'length >= 3')" "true" "alice lists own orders"
+all_orders=$(api "$ADMIN_JAR" GET "/api/pay/admin/orders?status=paid&page=1&limit=20")
+expect_eq "$(echo "$all_orders" | jq -r '.items | length >= 3')" "true" "admin lists paid orders"
+expect_eq "$(echo "$all_orders" | jq -r '.items | all(.status == "paid")')" "true" "order status filter works"
+
+# 通知端点：未配置渠道 / 签名错误时返回 failure（不会被误结算），且无需 CSRF 头（靠验签保护）
+nfy=$(curl -sS -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "out_trade_no=$ORD_NO&trade_status=TRADE_SUCCESS&money=10.00&sign=bad" "$BASE/api/pay/notify/epay")
+expect_eq "$nfy" "failure" "epay notify rejected without valid signature/config"
+nfy2=$(curl -sS -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "out_trade_no=$ORD_NO&trade_status=TRADE_SUCCESS&total_amount=10.00&sign=bad" "$BASE/api/pay/notify/alipay")
+expect_eq "$nfy2" "failure" "alipay notify rejected without valid signature/config"
+
+# 删除测试套餐后不可再下单
+dvp=$(api "$ADMIN_JAR" DELETE "/api/pay/vip-packages/$VPKG_ID")
+expect_eq "$(echo "$dvp" | jq -r .ok)" "true" "admin deletes vip package"
+dtp=$(api "$ADMIN_JAR" DELETE "/api/pay/topup-packages/$TPKG_ID")
+expect_eq "$(echo "$dtp" | jq -r .ok)" "true" "admin deletes topup package"
+code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"package_id\":$VPKG_ID,\"channel\":\"mock\"}")
+expect_eq "$code" "404" "order for deleted package rejected"
+expect_eq "$(api "$ADMIN_JAR" GET /api/pay/catalog | jq -r .balance_cents)" "0" "admin catalog reads own wallet (sanity)"
+
 # 15. 审计日志
 audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
@@ -533,7 +645,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2_items=$(for p in 1 2 3 4 5; do api "$ADMIN2_JAR" GET "/api/audit?page=$p&limit=100" | jq -c '.items[]'; done)
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete; do
   echo "$audit2_items" | jq -e --arg a "$action" 'select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

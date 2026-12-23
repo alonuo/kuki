@@ -12,6 +12,7 @@ mod models;
 mod routes;
 mod strm;
 mod strm_rules;
+mod pay;
 
 use std::sync::Arc;
 

@@ -4,6 +4,7 @@ use crate::{
     api,
     mount_page::MountPage,
     strm_page::StrmPage,
+    pay_page::{PayAdminPage, PayPage},
     pages::{CloudPage, MediaAdminPage, MediaPage},
     types::*,
 };
@@ -287,6 +288,8 @@ enum Page {
     Roles,
     Audit,
     Strm,
+    Pay,
+    PayAdmin,
     Profile,
 }
 
@@ -298,6 +301,7 @@ fn Shell(me: Me) -> impl IntoView {
     let can_media_admin = perms.iter().any(|p| p == "media:manage");
     let can_mount = perms.iter().any(|p| p == "cloud:mount");
     let can_strm = perms.iter().any(|p| p == "strm:manage");
+    let can_pay_admin = perms.iter().any(|p| p == "pay:manage");
     let can_users = perms.iter().any(|p| p == "user:read");
     let can_roles = perms.iter().any(|p| p == "role:manage");
     let can_audit = perms.iter().any(|p| p == "audit:read");
@@ -385,6 +389,14 @@ fn Shell(me: Me) -> impl IntoView {
                     <button type="button" class=move || nav_class(Page::Cloud) on:click=move |_| set_page.set(Page::Cloud)>
                         <span class="nav-ico">"☁"</span>"网盘账号"
                     </button>
+                    <button type="button" class=move || nav_class(Page::Pay) on:click=move |_| set_page.set(Page::Pay)>
+                        <span class="nav-ico">"💳"</span>"会员与充值"
+                    </button>
+                    {can_pay_admin.then(|| view! {
+                        <button type="button" class=move || nav_class(Page::PayAdmin) on:click=move |_| set_page.set(Page::PayAdmin)>
+                            <span class="nav-ico">"🧾"</span>"支付管理"
+                        </button>
+                    })}
                     <button type="button" class=move || nav_class(Page::Profile) on:click=move |_| set_page.set(Page::Profile)>
                         <span class="nav-ico">"👤"</span>"个人中心"
                     </button>
@@ -404,6 +416,8 @@ fn Shell(me: Me) -> impl IntoView {
                     Page::MediaAdmin if can_media_admin => view! { <MediaAdminPage/> }.into_view(),
                     Page::Mount if can_mount => view! { <MountPage/> }.into_view(),
                     Page::Strm if can_strm => view! { <StrmPage/> }.into_view(),
+                    Page::Pay => view! { <PayPage/> }.into_view(),
+                    Page::PayAdmin if can_pay_admin => view! { <PayAdminPage/> }.into_view(),
                     Page::Cloud => view! { <CloudPage/> }.into_view(),
                     Page::Users if can_users => view! { <UsersPage/> }.into_view(),
                     Page::Roles if can_roles => view! { <RolesPage/> }.into_view(),

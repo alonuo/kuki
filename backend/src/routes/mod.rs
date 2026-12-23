@@ -8,6 +8,7 @@ pub mod users;
 pub mod tmdb;
 pub mod mounts;
 pub mod strm;
+pub mod pay;
 
 use axum::{
     extract::Request,
@@ -69,6 +70,35 @@ pub fn api_router() -> Router<AppState> {
             put(strm::update_job).delete(strm::delete_job),
         )
         .route("/strm/jobs/{id}/run", post(strm::run_job))
+        .route("/pay/catalog", get(pay::catalog))
+        .route("/pay/orders", get(pay::list_my_orders).post(pay::create_order))
+        .route("/pay/orders/{order_no}", get(pay::get_order))
+        .route("/pay/orders/{order_no}/mock-pay", post(pay::mock_pay))
+        .route(
+            "/pay/notify/alipay",
+            get(pay::notify_alipay_get).post(pay::notify_alipay_post),
+        )
+        .route(
+            "/pay/notify/epay",
+            get(pay::notify_epay_get).post(pay::notify_epay_post),
+        )
+        .route(
+            "/pay/vip-packages",
+            get(pay::list_vip_packages_admin).post(pay::create_vip_package),
+        )
+        .route(
+            "/pay/vip-packages/{id}",
+            put(pay::update_vip_package).delete(pay::delete_vip_package),
+        )
+        .route(
+            "/pay/topup-packages",
+            get(pay::list_topup_packages_admin).post(pay::create_topup_package),
+        )
+        .route(
+            "/pay/topup-packages/{id}",
+            put(pay::update_topup_package).delete(pay::delete_topup_package),
+        )
+        .route("/pay/admin/orders", get(pay::admin_orders))
         .route(
             "/strm/settings",
             get(strm::get_settings).put(strm::update_settings),
@@ -97,6 +127,11 @@ async fn health() -> Json<serde_json::Value> {
 /// 跨站表单/简单请求无法伪造自定义头，配合 SameSite=Strict 会话 Cookie 使用。
 pub async fn csrf_guard(req: Request, next: Next) -> Response {
     let method = req.method().clone();
+    // 支付异步通知来自支付宝 / 易支付服务器（不会带自定义头），靠签名验签保护，豁免 CSRF 头校验
+    let path = req.uri().path().to_string();
+    if path.starts_with("/api/pay/notify/") || path.starts_with("/pay/notify/") {
+        return next.run(req).await;
+    }
     if matches!(
         method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE

@@ -233,3 +233,80 @@ pub struct ScrapeRuleDto {
     pub rename_episode: Option<i32>,
     pub note: String,
 }
+
+// ============================ 支付 / 会员 ============================
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct VipPackageDto {
+    pub id: i64,
+    pub name: String,
+    pub days: i32,
+    pub price_cents: i64,
+    pub description: String,
+    pub enabled: bool,
+    pub sort: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TopupPackageDto {
+    pub id: i64,
+    pub label: String,
+    pub amount_cents: i64,
+    pub bonus_cents: i64,
+    pub enabled: bool,
+    pub sort: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PayChannels {
+    pub alipay_f2f: bool,
+    pub epay: bool,
+    pub balance: bool,
+    pub mock: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PayCatalog {
+    pub vip_packages: Vec<VipPackageDto>,
+    pub topup_packages: Vec<TopupPackageDto>,
+    pub balance_cents: i64,
+    pub vip_expires_at: Option<String>,
+    pub channels: PayChannels,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PayOrderDto {
+    pub id: i64,
+    pub order_no: String,
+    pub user_id: i64,
+    pub username: String,
+    pub kind: String,
+    pub package_id: Option<i64>,
+    pub package_name: String,
+    pub amount_cents: i64,
+    pub bonus_cents: i64,
+    pub credit_days: i32,
+    pub channel: String,
+    pub status: String,
+    pub pay_url: String,
+    pub trade_no: String,
+    pub expires_at: String,
+    pub paid_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CreateOrderResp {
+    pub order: PayOrderDto,
+    pub pay_type: String,
+    pub qr_svg: Option<String>,
+    pub pay_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AdminOrdersResp {
+    pub items: Vec<PayOrderDto>,
+    pub total: i64,
+    pub page: i64,
+    pub limit: i64,
+}

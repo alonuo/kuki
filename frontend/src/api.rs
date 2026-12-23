@@ -506,3 +506,90 @@ pub async fn update_strm_rule(id: i64, body: &serde_json::Value) -> Result<Scrap
 pub async fn delete_strm_rule(id: i64) -> Result<(), String> {
     ok_unit(send_empty::<serde_json::Value>(Request::delete(&format!("/api/strm/rules/{id}"))).await)
 }
+
+// ---------------- 支付 / 会员 ----------------
+
+pub async fn get_pay_catalog() -> Result<PayCatalog, String> {
+    get_json("/api/pay/catalog").await
+}
+
+pub async fn create_pay_order(body: &serde_json::Value) -> Result<CreateOrderResp, String> {
+    send_json(Request::post("/api/pay/orders"), body).await
+}
+
+pub async fn get_pay_order(order_no: &str) -> Result<PayOrderDto, String> {
+    get_json(&format!("/api/pay/orders/{order_no}")).await
+}
+
+pub async fn list_my_orders() -> Result<Vec<PayOrderDto>, String> {
+    get_json("/api/pay/orders").await
+}
+
+pub async fn mock_pay_order(order_no: &str) -> Result<PayOrderDto, String> {
+    send_json(
+        Request::post(&format!("/api/pay/orders/{order_no}/mock-pay")),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn list_vip_packages_admin() -> Result<Vec<VipPackageDto>, String> {
+    get_json("/api/pay/vip-packages").await
+}
+
+pub async fn create_vip_package(body: &serde_json::Value) -> Result<VipPackageDto, String> {
+    send_json(Request::post("/api/pay/vip-packages"), body).await
+}
+
+pub async fn update_vip_package(id: i64, body: &serde_json::Value) -> Result<VipPackageDto, String> {
+    send_json(Request::put(&format!("/api/pay/vip-packages/{id}")), body).await
+}
+
+pub async fn delete_vip_package(id: i64) -> Result<(), String> {
+    ok_unit(
+        send_empty::<serde_json::Value>(Request::delete(&format!(
+            "/api/pay/vip-packages/{id}"
+        )))
+        .await,
+    )
+}
+
+pub async fn list_topup_packages_admin() -> Result<Vec<TopupPackageDto>, String> {
+    get_json("/api/pay/topup-packages").await
+}
+
+pub async fn create_topup_package(body: &serde_json::Value) -> Result<TopupPackageDto, String> {
+    send_json(Request::post("/api/pay/topup-packages"), body).await
+}
+
+pub async fn update_topup_package(
+    id: i64,
+    body: &serde_json::Value,
+) -> Result<TopupPackageDto, String> {
+    send_json(Request::put(&format!("/api/pay/topup-packages/{id}")), body).await
+}
+
+pub async fn delete_topup_package(id: i64) -> Result<(), String> {
+    ok_unit(
+        send_empty::<serde_json::Value>(Request::delete(&format!(
+            "/api/pay/topup-packages/{id}"
+        )))
+        .await,
+    )
+}
+
+pub async fn list_admin_orders(page: i64, limit: i64, status: &str) -> Result<AdminOrdersResp, String> {
+    let st = status.trim();
+    let status_q = if st.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "&status={}",
+            js_sys::encode_uri_component(st).as_string().unwrap_or_default()
+        )
+    };
+    get_json(&format!(
+        "/api/pay/admin/orders?page={page}&limit={limit}{status_q}"
+    ))
+    .await
+}
