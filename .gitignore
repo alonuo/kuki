@@ -23,3 +23,7 @@ frontend/.trunk
 
 # 本地 STRM 媒体库产物（运行时生成）
 strm_library/
+
+# 本地运行数据（自动生成的 CK 加密密钥等）
+/data/
+backend/data/

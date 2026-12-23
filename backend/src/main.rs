@@ -112,18 +112,21 @@ async fn no_frontend() -> impl IntoResponse {
     )
 }
 
-/// 首次启动时按环境变量初始化管理员账号；已存在则只确保其拥有 admin 角色。
+/// 首次启动时初始化管理员账号：
+/// - 已存在：确保拥有 admin 角色（不修改已有密码）；
+/// - 不存在且提供了 ADMIN_PASSWORD：按该密码创建；
+/// - 不存在且未提供 ADMIN_PASSWORD：生成随机密码创建，并在启动日志中打印一次（登录后请立即修改）。
+/// 未设置 ADMIN_USERNAME 时默认用户名 `admin`。
 async fn seed_admin(
     pool: &sqlx::PgPool,
     config: &Config,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(username) = config.admin_username.as_deref() else {
-        return Ok(());
-    };
-    let Some(password) = config.admin_password.as_deref() else {
-        tracing::warn!("已设置 ADMIN_USERNAME 但未设置 ADMIN_PASSWORD，跳过管理员初始化");
-        return Ok(());
-    };
+    let username = config
+        .admin_username
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("admin");
 
     let admin_role: (i64,) = sqlx::query_as("SELECT id FROM roles WHERE name = 'admin'")
         .fetch_one(pool)
@@ -144,9 +147,17 @@ async fn seed_admin(
         return Ok(());
     }
 
-    auth::validate_password(password)
-        .map_err(|e| format!("ADMIN_PASSWORD 不符合密码策略（需 8-128 位且包含字母和数字）: {e:?}"))?;
-    let hash = auth::hash_password(password).map_err(|e| format!("{e:?}"))?;
+    let provided = config.admin_password.as_deref().filter(|s| !s.is_empty());
+    let generated = provided.is_none();
+    let password = match provided {
+        Some(p) => p.to_string(),
+        None => random_admin_password(),
+    };
+
+    auth::validate_password(&password).map_err(|e| {
+        format!("ADMIN_PASSWORD 不符合密码策略（需 8-128 位且包含字母和数字）: {e:?}")
+    })?;
+    let hash = auth::hash_password(&password).map_err(|e| format!("{e:?}"))?;
 
     let mut tx = pool.begin().await?;
     let (user_id,): (i64,) = sqlx::query_as(
@@ -164,8 +175,29 @@ async fn seed_admin(
         .await?;
     tx.commit().await?;
 
-    tracing::info!("seeded admin user '{username}' <{}>", config.admin_email);
+    if generated {
+        tracing::warn!(
+            "已创建初始管理员 '{username}'（邮箱 {}），随机密码：{password} —— 请登录后立即在「个人中心」修改；也可在 .env 设置 ADMIN_PASSWORD（仅在首次创建时生效）",
+            config.admin_email
+        );
+    } else {
+        tracing::info!("seeded admin user '{username}' <{}>", config.admin_email);
+    }
     Ok(())
+}
+
+/// 生成 16 位随机初始密码（12 字母 + 4 数字，满足「8-128 位且含字母和数字」策略）。
+fn random_admin_password() -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
+    const DIGITS: &[u8] = b"23456789";
+    let mut out = String::with_capacity(16);
+    for _ in 0..12 {
+        out.push(LETTERS[(rand::random::<u32>() as usize) % LETTERS.len()] as char);
+    }
+    for _ in 0..4 {
+        out.push(DIGITS[(rand::random::<u32>() as usize) % DIGITS.len()] as char);
+    }
+    out
 }
 
 // 保留 `get` 引用避免未使用导入告警（axum 路由构建在 routes 模块内）。

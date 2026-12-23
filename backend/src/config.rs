@@ -83,15 +83,35 @@ impl Config {
             );
         }
 
+        let data_dir = env::var("DATA_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "./data".to_string());
         let ck_secret = match env::var("CK_ENCRYPTION_KEY") {
             Ok(value) if !value.trim().is_empty() => value,
-            _ if is_prod => {
-                return Err(
-                    "生产环境必须设置 CK_ENCRYPTION_KEY（用于加密网盘 Cookie，任意高强度随机字符串）"
-                        .to_string(),
-                )
+            _ => {
+                let file_path = env::var("CK_ENCRYPTION_KEY_FILE")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| format!("{}/ck_encryption_key", data_dir.trim_end_matches('/')));
+                match load_or_create_secret_file(std::path::Path::new(&file_path)) {
+                    Ok(secret) => {
+                        tracing::info!("未设置 CK_ENCRYPTION_KEY，使用密钥文件 {file_path}（不存在时自动生成，重启保持不变，请妥善备份）");
+                        secret
+                    }
+                    Err(e) if is_prod => {
+                        return Err(format!(
+                            "未设置 CK_ENCRYPTION_KEY 且无法读取/生成密钥文件（{file_path}）：{e}；请设置 CK_ENCRYPTION_KEY，或确保 DATA_DIR 可写"
+                        ));
+                    }
+                    Err(e) => {
+                        tracing::warn!("无法读写密钥文件（{file_path}）：{e}；开发模式改用内置回退密钥");
+                        cloud::DEV_FALLBACK_SECRET.to_string()
+                    }
+                }
             }
-            _ => cloud::DEV_FALLBACK_SECRET.to_string(),
         };
 
         // SMTP：同时提供 HOST / USERNAME / PASSWORD 时启用真实邮件发送
@@ -272,5 +292,47 @@ fn normalize_pem_env(raw: &str, private: bool) -> String {
         format!("-----BEGIN PRIVATE KEY-----\n{compact}\n-----END PRIVATE KEY-----")
     } else {
         format!("-----BEGIN PUBLIC KEY-----\n{compact}\n-----END PUBLIC KEY-----")
+    }
+}
+
+/// 读取或自动生成 CK 加密密钥文件（首次生成 32 字节随机 hex，权限 0600，重启复用）。
+fn load_or_create_secret_file(path: &std::path::Path) -> Result<String, String> {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        let trimmed = existing.trim().to_string();
+        if !trimmed.is_empty() {
+            return Ok(trimmed);
+        }
+    }
+    let secret = hex::encode(rand::random::<[u8; 32]>());
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+        }
+    }
+    std::fs::write(path, format!("{secret}\n")).map_err(|e| format!("写入失败：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(secret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_file_is_generated_then_reused() {
+        let dir = std::env::temp_dir().join(format!("up_cfg_test_{}", rand::random::<u32>()));
+        let path = dir.join("nested").join("ck_encryption_key");
+        let first = load_or_create_secret_file(&path).expect("generate secret file");
+        assert_eq!(first.len(), 64);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        let second = load_or_create_secret_file(&path).expect("reuse secret file");
+        assert_eq!(first, second);
+        std::fs::write(&path, "  my-explicit-key  \n").unwrap();
+        assert_eq!(load_or_create_secret_file(&path).unwrap(), "my-explicit-key");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
