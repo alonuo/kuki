@@ -1,0 +1,447 @@
+use axum::{
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    Json,
+};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+use crate::{
+    audit,
+    auth::{self},
+    error::ApiError,
+    models::{RoleBrief, UserDto},
+    AppState,
+};
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    q: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateUserReq {
+    username: String,
+    email: String,
+    password: String,
+    #[serde(default = "default_status")]
+    status: String,
+    #[serde(default)]
+    role_ids: Vec<i64>,
+}
+
+fn default_status() -> String {
+    "active".to_string()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateUserReq {
+    username: Option<String>,
+    email: Option<String>,
+    password: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SetRolesReq {
+    role_ids: Vec<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct UserRow {
+    id: i64,
+    username: String,
+    email: String,
+    status: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+fn validate_status(status: &str) -> Result<(), ApiError> {
+    if status == "active" || status == "disabled" {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request("状态只能为 active 或 disabled"))
+    }
+}
+
+async fn load_user_dto(pool: &sqlx::PgPool, id: i64) -> Result<UserDto, ApiError> {
+    let row: Option<UserRow> = sqlx::query_as(
+        "SELECT id, username, email, status, created_at, updated_at FROM users WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Err(ApiError::not_found("用户不存在"));
+    };
+    let roles: Vec<RoleBrief> = sqlx::query_as::<_, (i64, String)>(
+        "SELECT r.id, r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id \
+         WHERE ur.user_id = $1 ORDER BY r.id",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|(id, name)| RoleBrief { id, name })
+    .collect();
+    Ok(UserDto {
+        id: row.id,
+        username: row.username,
+        email: row.email,
+        status: row.status,
+        roles,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    })
+}
+
+pub async fn list_users(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Vec<UserDto>>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("user:read")?;
+
+    let q = query.q.unwrap_or_default().trim().to_string();
+    let rows: Vec<UserRow> = if q.is_empty() {
+        sqlx::query_as(
+            "SELECT id, username, email, status, created_at, updated_at FROM users \
+             ORDER BY id ASC LIMIT 500",
+        )
+        .fetch_all(&state.pool)
+        .await?
+    } else {
+        let pattern = format!("%{q}%");
+        sqlx::query_as(
+            "SELECT id, username, email, status, created_at, updated_at FROM users \
+             WHERE username ILIKE $1 OR email ILIKE $1 ORDER BY id ASC LIMIT 500",
+        )
+        .bind(&pattern)
+        .fetch_all(&state.pool)
+        .await?
+    };
+
+    let links: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT ur.user_id, r.id, r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id \
+         ORDER BY r.id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut users: Vec<UserDto> = rows
+        .into_iter()
+        .map(|row| UserDto {
+            id: row.id,
+            username: row.username,
+            email: row.email,
+            status: row.status,
+            roles: Vec::new(),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+        .collect();
+
+    for (user_id, role_id, role_name) in links {
+        if let Some(user) = users.iter_mut().find(|u| u.id == user_id) {
+            user.roles.push(RoleBrief {
+                id: role_id,
+                name: role_name,
+            });
+        }
+    }
+    Ok(Json(users))
+}
+
+pub async fn get_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<UserDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("user:read")?;
+    Ok(Json(load_user_dto(&state.pool, id).await?))
+}
+
+pub async fn create_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateUserReq>,
+) -> Result<Json<UserDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("user:write")?;
+
+    let username = body.username.trim().to_string();
+    let email = body.email.trim().to_lowercase();
+    let status = body.status;
+    auth::validate_username(&username)?;
+    auth::validate_email(&email)?;
+    auth::validate_password(&body.password)?;
+    validate_status(&status)?;
+    let hash = auth::hash_password(&body.password)?;
+
+    let role_ids: Vec<i64> = body
+        .role_ids
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut tx = state.pool.begin().await?;
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO users (username, email, password_hash, status) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(&username)
+    .bind(&email)
+    .bind(&hash)
+    .bind(&status)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    for role_id in &role_ids {
+        let res = sqlx::query(
+            "INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE id = $2",
+        )
+        .bind(id)
+        .bind(role_id)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(ApiError::bad_request("包含不存在的角色"));
+        }
+    }
+    tx.commit().await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "user.create",
+        "user",
+        &id.to_string(),
+        &format!("创建用户 {username}（{email}）"),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(load_user_dto(&state.pool, id).await?))
+}
+
+pub async fn update_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateUserReq>,
+) -> Result<Json<UserDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("user:write")?;
+
+    let existing: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT username, email, status, password_hash FROM users WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((cur_username, cur_email, cur_status, cur_hash)) = existing else {
+        return Err(ApiError::not_found("用户不存在"));
+    };
+
+    let username = match body.username {
+        Some(value) => value.trim().to_string(),
+        None => cur_username,
+    };
+    let email = match body.email {
+        Some(value) => value.trim().to_lowercase(),
+        None => cur_email,
+    };
+    let status = body.status.unwrap_or(cur_status);
+    auth::validate_username(&username)?;
+    auth::validate_email(&email)?;
+    validate_status(&status)?;
+    if id == actor.id && status != "active" {
+        return Err(ApiError::bad_request("不能禁用自己的账号"));
+    }
+
+    let mut password_changed = false;
+    let password_hash = match body.password {
+        Some(password) if !password.is_empty() => {
+            auth::validate_password(&password)?;
+            password_changed = true;
+            auth::hash_password(&password)?
+        }
+        _ => cur_hash,
+    };
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE users SET username = $1, email = $2, status = $3, password_hash = $4, updated_at = now() WHERE id = $5",
+    )
+    .bind(&username)
+    .bind(&email)
+    .bind(&status)
+    .bind(&password_hash)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
+    if id != actor.id && (password_changed || status == "disabled") {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
+    let mut detail = "更新了用户资料".to_string();
+    if password_changed {
+        detail.push_str("，并重置了密码");
+    }
+    if status == "disabled" {
+        detail.push_str("，并禁用了账号");
+    }
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "user.update",
+        "user",
+        &id.to_string(),
+        &detail,
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(load_user_dto(&state.pool, id).await?))
+}
+
+pub async fn delete_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("user:write")?;
+    if id == actor.id {
+        return Err(ApiError::bad_request("不能删除当前登录的账号"));
+    }
+    let existing: Option<(String,)> = sqlx::query_as("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((username,)) = existing else {
+        return Err(ApiError::not_found("用户不存在"));
+    };
+
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "user.delete",
+        "user",
+        &id.to_string(),
+        &format!("删除用户 {username}"),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn set_roles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<SetRolesReq>,
+) -> Result<Json<UserDto>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("user:write")?;
+
+    let target: Option<(String,)> = sqlx::query_as("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((target_name,)) = target else {
+        return Err(ApiError::not_found("用户不存在"));
+    };
+
+    let desired: Vec<i64> = body
+        .role_ids
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    if !desired.is_empty() {
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM roles WHERE id = ANY($1)")
+            .bind(&desired)
+            .fetch_one(&state.pool)
+            .await?;
+        if count != desired.len() as i64 {
+            return Err(ApiError::bad_request("包含不存在的角色"));
+        }
+    }
+
+    // 不允许改变自己的角色（避免管理员误操作把自己锁在门外）；角色集合未变化时放行。
+    if id == actor.id {
+        let current: Vec<(i64,)> =
+            sqlx::query_as("SELECT role_id FROM user_roles WHERE user_id = $1 ORDER BY role_id")
+                .bind(id)
+                .fetch_all(&state.pool)
+                .await?;
+        let current_ids: Vec<i64> = current.into_iter().map(|(role_id,)| role_id).collect();
+        if current_ids != desired {
+            return Err(ApiError::bad_request("不能修改自己的角色"));
+        }
+        return Ok(Json(load_user_dto(&state.pool, id).await?));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    for role_id in &desired {
+        sqlx::query(
+            "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(role_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    let role_names: Vec<String> = if desired.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, (String,)>("SELECT name FROM roles WHERE id = ANY($1) ORDER BY name")
+            .bind(&desired)
+            .fetch_all(&state.pool)
+            .await?
+            .into_iter()
+            .map(|(name,)| name)
+            .collect()
+    };
+    let detail = if role_names.is_empty() {
+        format!("清空了用户 {target_name} 的角色")
+    } else {
+        format!("将用户 {target_name} 的角色设置为：{}", role_names.join("、"))
+    };
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "user.set_roles",
+        "user",
+        &id.to_string(),
+        &detail,
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(load_user_dto(&state.pool, id).await?))
+}

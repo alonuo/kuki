@@ -1,0 +1,9 @@
+**/target
+**/dist
+.git
+.github
+.devcontainer
+.env
+*.md
+scripts
+*令牌*

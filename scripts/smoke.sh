@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# 冒烟测试：假定已设置 DATABASE_URL / ADMIN_USERNAME / ADMIN_PASSWORD / EXPOSE_RESET_TOKEN=true
+# 依赖：curl、jq、已编译的 ./target/debug/user-panel-backend（在 backend/ 目录下执行）
+set -euo pipefail
+
+BASE="${BASE_URL:-http://127.0.0.1:3000}"
+LOG="${SMOKE_LOG:-/tmp/user-panel-backend.log}"
+ADMIN_USER="${ADMIN_USERNAME:-admin}"
+ADMIN_PASS="${ADMIN_PASSWORD:-Admin@12345}"
+BIN="${SMOKE_BIN:-./target/debug/user-panel-backend}"
+JARS="$(mktemp -d)"
+SERVER_PID=""
+
+cleanup() {
+  if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$JARS"
+}
+trap cleanup EXIT
+
+if [ ! -x "$BIN" ]; then
+  echo "backend binary not found: $BIN ($(pwd))"
+  exit 1
+fi
+
+"$BIN" >"$LOG" 2>&1 &
+SERVER_PID=$!
+
+READY=0
+for _ in $(seq 1 60); do
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "server exited early"; cat "$LOG"; exit 1
+  fi
+  if curl -fsS "$BASE/api/health" >/dev/null 2>&1; then READY=1; break; fi
+  sleep 1
+done
+if [ "$READY" != "1" ]; then echo "health check timeout"; cat "$LOG"; exit 1; fi
+echo "OK: health"
+
+ADMIN_JAR="$JARS/admin.jar"; ADMIN2_JAR="$JARS/admin2.jar"
+ALICE_JAR="$JARS/alice.jar"; BOB_JAR="$JARS/bob.jar"; ANON_JAR="$JARS/anon.jar"
+touch "$ADMIN_JAR" "$ADMIN2_JAR" "$ALICE_JAR" "$BOB_JAR" "$ANON_JAR"
+
+post_json() { # jar method path json
+  local jar="$1" method="$2" path="$3" data="$4"
+  curl -sS -X "$method" -b "$jar" -c "$jar" \
+    -H "Content-Type: application/json" -H "x-requested-with: user-panel" \
+    -d "$data" "$BASE$path"
+}
+api() { # jar method path
+  local jar="$1" method="$2" path="$3"
+  curl -sS -X "$method" -b "$jar" -c "$jar" -H "x-requested-with: user-panel" "$BASE$path"
+}
+status_code() { # jar method path [json]
+  local jar="$1" method="$2" path="$3" data="${4:-}"
+  if [ -n "$data" ]; then
+    curl -sS -o /dev/null -w '%{http_code}' -X "$method" -b "$jar" -c "$jar" \
+      -H "Content-Type: application/json" -H "x-requested-with: user-panel" \
+      -d "$data" "$BASE$path"
+  else
+    curl -sS -o /dev/null -w '%{http_code}' -X "$method" -b "$jar" -c "$jar" \
+      -H "x-requested-with: user-panel" "$BASE$path"
+  fi
+}
+expect_eq() {
+  if [ "$1" != "$2" ]; then
+    echo "FAIL: $3 (got '$1', want '$2')"; cat "$LOG"; exit 1
+  fi
+  echo "OK: $3"
+}
+
+# 1. 未登录访问 /api/auth/me -> 401
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/auth/me")
+expect_eq "$code" "401" "unauthenticated me returns 401"
+
+# 2. 缺少 CSRF 头 -> 403
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: application/json" \
+  -d "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}" "$BASE/api/auth/login")
+expect_eq "$code" "403" "missing csrf header rejected"
+
+# 3. admin 登录
+login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
+expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
+expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
+  "audit:read,role:manage,user:read,user:write" "admin has all permissions"
+
+# 4. 注册 alice（普通用户，自动登录）
+reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
+  '{"username":"alice","email":"alice@example.com","password":"Alice@12345"}')
+expect_eq "$(echo "$reg" | jq -r .username)" "alice" "register alice"
+expect_eq "$(echo "$reg" | jq -r '.permissions | length')" "0" "new user has no admin permission"
+
+# 5. 普通用户无权访问用户列表 / 审计日志
+code=$(status_code "$ALICE_JAR" GET /api/users)
+expect_eq "$code" "403" "regular user cannot list users"
+code=$(status_code "$ALICE_JAR" GET /api/audit)
+expect_eq "$code" "403" "regular user cannot read audit logs"
+
+# 6. admin 创建 bob（不带角色）
+bob=$(post_json "$ADMIN_JAR" POST /api/users \
+  '{"username":"bob","email":"bob@example.com","password":"Bob@12345","status":"active","role_ids":[]}')
+BOB_ID=$(echo "$bob" | jq -r .id)
+expect_eq "$(echo "$bob" | jq -r .username)" "bob" "admin creates bob"
+
+# 7. 搜索用户
+found=$(api "$ADMIN_JAR" GET "/api/users?q=bob" | jq -r '.[0].username')
+expect_eq "$found" "bob" "search users by q"
+
+# 8. 把 admin 角色赋给 bob
+ADMIN_ROLE_ID=$(api "$ADMIN_JAR" GET /api/roles | jq -r '.[] | select(.name=="admin") | .id')
+test -n "$ADMIN_ROLE_ID" && [ "$ADMIN_ROLE_ID" != "null" ] || { echo "FAIL: admin role not found"; exit 1; }
+setroles=$(post_json "$ADMIN_JAR" PUT "/api/users/$BOB_ID/roles" "{\"role_ids\":[$ADMIN_ROLE_ID]}")
+expect_eq "$(echo "$setroles" | jq -r '[.roles[].name] | join(",")')" "admin" "assign admin role to bob"
+
+# 9. bob 用邮箱登录并获得权限
+bl=$(post_json "$BOB_JAR" POST /api/auth/login '{"identifier":"bob@example.com","password":"Bob@12345"}')
+expect_eq "$(echo "$bl" | jq -r '.permissions | contains(["user:write"])')" "true" "bob gets user:write via admin role"
+
+# 10. 角色 CRUD（自定义角色）
+role=$(post_json "$ADMIN_JAR" POST /api/roles \
+  '{"name":"operator","description":"运营角色","permission_codes":["user:read","audit:read"]}')
+ROLE_ID=$(echo "$role" | jq -r .id)
+expect_eq "$(echo "$role" | jq -r '.permissions | sort | join(",")')" "audit:read,user:read" "create role with permissions"
+upd=$(post_json "$ADMIN_JAR" PUT "/api/roles/$ROLE_ID" \
+  '{"description":"运营角色（已更新）","permission_codes":["user:read"]}')
+expect_eq "$(echo "$upd" | jq -r .description)" "运营角色（已更新）" "update role description"
+expect_eq "$(echo "$upd" | jq -r '.permissions | join(",")')" "user:read" "update role permissions"
+code=$(status_code "$ADMIN_JAR" DELETE "/api/roles/$ROLE_ID")
+expect_eq "$code" "200" "delete custom role"
+
+# 内置角色不可删除，admin 角色权限锁定
+USER_ROLE_ID=$(api "$ADMIN_JAR" GET /api/roles | jq -r '.[] | select(.name=="user") | .id')
+code=$(status_code "$ADMIN_JAR" DELETE "/api/roles/$USER_ROLE_ID")
+expect_eq "$code" "400" "cannot delete builtin role"
+admA=$(api "$ADMIN_JAR" GET /api/roles | jq -r '.[] | select(.name=="admin") | .permissions | length')
+lock=$(post_json "$ADMIN_JAR" PUT "/api/roles/$ADMIN_ROLE_ID" '{"permission_codes":["user:read"]}')
+expect_eq "$(echo "$lock" | jq -r '.permissions | length')" "$admA" "admin role permissions stay locked"
+
+# 11. admin 不能删除/禁用自己
+ADMIN_ID=$(api "$ADMIN_JAR" GET /api/auth/me | jq -r .id)
+code=$(status_code "$ADMIN_JAR" DELETE "/api/users/$ADMIN_ID")
+expect_eq "$code" "400" "admin cannot delete self"
+code=$(status_code "$ADMIN_JAR" PATCH "/api/users/$ADMIN_ID" '{"status":"disabled"}')
+expect_eq "$code" "400" "admin cannot disable self"
+
+# 12. 禁用 bob -> 会话失效且无法再登录
+patch=$(post_json "$ADMIN_JAR" PATCH "/api/users/$BOB_ID" '{"status":"disabled"}')
+expect_eq "$(echo "$patch" | jq -r .status)" "disabled" "disable bob"
+code=$(status_code "$BOB_JAR" GET /api/auth/me)
+expect_eq "$code" "401" "disabled bob session invalidated"
+code=$(status_code "$ANON_JAR" POST /api/auth/login '{"identifier":"bob","password":"Bob@12345"}')
+expect_eq "$code" "403" "disabled bob cannot login"
+
+# 13. 忘记密码 -> 重置令牌（开发模式返回） -> 重置成功
+forgot=$(post_json "$ANON_JAR" POST /api/auth/forgot-password '{"email":"alice@example.com"}')
+RESET_TOKEN=$(echo "$forgot" | jq -r .reset_token)
+test -n "$RESET_TOKEN" && [ "$RESET_TOKEN" != "null" ] || { echo "FAIL: reset token not returned in dev mode"; exit 1; }
+echo "OK: forgot password returns dev reset token"
+rp=$(post_json "$ANON_JAR" POST /api/auth/reset-password "{\"token\":\"$RESET_TOKEN\",\"new_password\":\"Newpass@12345\"}")
+expect_eq "$(echo "$rp" | jq -r .ok)" "true" "reset password"
+code=$(status_code "$ALICE_JAR" GET /api/auth/me)
+expect_eq "$code" "401" "old alice session invalidated after reset"
+al=$(post_json "$ALICE_JAR" POST /api/auth/login '{"identifier":"alice","password":"Newpass@12345"}')
+expect_eq "$(echo "$al" | jq -r .username)" "alice" "login with new password"
+code=$(status_code "$ANON_JAR" POST /api/auth/reset-password "{\"token\":\"$RESET_TOKEN\",\"new_password\":\"Another@12345\"}")
+expect_eq "$code" "400" "reset token is single-use"
+
+# 14. alice 修改自己的密码
+cp=$(post_json "$ALICE_JAR" POST /api/auth/change-password \
+  '{"old_password":"Newpass@12345","new_password":"Alice@12345"}')
+expect_eq "$(echo "$cp" | jq -r .ok)" "true" "alice changes own password"
+
+# 15. 审计日志
+audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
+total=$(echo "$audit" | jq -r .total)
+test "$total" -ge 10 || { echo "FAIL: audit total too small ($total)"; exit 1; }
+echo "OK: audit log total=$total"
+for action in auth.login auth.login_failed auth.register user.create user.set_roles user.update user.delete role.create role.update role.delete auth.password_reset auth.password_change; do
+  echo "$audit" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
+  echo "OK: audit has $action"
+done
+
+# 16. 登出后会话失效
+lo=$(post_json "$ADMIN_JAR" POST /api/auth/logout '{}')
+expect_eq "$(echo "$lo" | jq -r .ok)" "true" "logout"
+code=$(status_code "$ADMIN_JAR" GET /api/auth/me)
+expect_eq "$code" "401" "session invalid after logout"
+
+# 17. 重新登录后删除 bob -> 404
+relogin=$(post_json "$ADMIN2_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
+expect_eq "$(echo "$relogin" | jq -r .username)" "$ADMIN_USER" "admin re-login"
+del=$(api "$ADMIN2_JAR" DELETE "/api/users/$BOB_ID")
+expect_eq "$(echo "$del" | jq -r .ok)" "true" "delete bob"
+code=$(status_code "$ADMIN2_JAR" GET "/api/users/$BOB_ID")
+expect_eq "$code" "404" "deleted bob returns 404"
+
+echo "ALL SMOKE TESTS PASSED"

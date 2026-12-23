@@ -1,0 +1,68 @@
+pub mod audit;
+pub mod auth;
+pub mod roles;
+pub mod users;
+
+use axum::{
+    extract::Request,
+    http::Method,
+    middleware::Next,
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+    Json, Router,
+};
+use serde_json::json;
+
+use crate::{error::ApiError, AppState};
+
+pub fn api_router() -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/auth/register", post(auth::register))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
+        .route("/auth/change-password", post(auth::change_password))
+        .route("/auth/forgot-password", post(auth::forgot_password))
+        .route("/auth/reset-password", post(auth::reset_password))
+        .route("/users", get(users::list_users).post(users::create_user))
+        .route(
+            "/users/{id}",
+            get(users::get_user)
+                .patch(users::update_user)
+                .delete(users::delete_user),
+        )
+        .route("/users/{id}/roles", put(users::set_roles))
+        .route("/roles", get(roles::list_roles).post(roles::create_role))
+        .route(
+            "/roles/{id}",
+            put(roles::update_role).delete(roles::delete_role),
+        )
+        .route("/permissions", get(roles::list_permissions))
+        .route("/audit", get(audit::list_audit))
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({ "status": "ok" }))
+}
+
+/// 轻量 CSRF 防护：所有写操作必须带自定义请求头 `x-requested-with: user-panel`。
+/// 跨站表单/简单请求无法伪造自定义头，配合 SameSite=Strict 会话 Cookie 使用。
+pub async fn csrf_guard(req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    if matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        let ok = req
+            .headers()
+            .get("x-requested-with")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("user-panel"))
+            .unwrap_or(false);
+        if !ok {
+            return ApiError::forbidden("缺少 CSRF 保护头（x-requested-with）").into_response();
+        }
+    }
+    next.run(req).await
+}

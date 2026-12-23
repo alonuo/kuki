@@ -1,0 +1,247 @@
+use gloo_net::http::{Request, RequestBuilder, Response};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use crate::types::*;
+
+const CSRF_HEADER: &str = "x-requested-with";
+const CSRF_VALUE: &str = "user-panel";
+
+#[derive(serde::Deserialize)]
+struct ErrorBody {
+    error: String,
+}
+
+fn net_err(err: gloo_net::Error) -> String {
+    format!("网络错误：{err}")
+}
+
+async fn parse<T: DeserializeOwned>(resp: Response) -> Result<T, String> {
+    let status = resp.status();
+    if (200..300).contains(&status) {
+        resp.json::<T>()
+            .await
+            .map_err(|e| format!("解析响应失败：{e}"))
+    } else {
+        match resp.json::<ErrorBody>().await {
+            Ok(body) => Err(body.error),
+            Err(_) => Err(format!("请求失败（HTTP {status}）")),
+        }
+    }
+}
+
+async fn get_json<T: DeserializeOwned>(url: &str) -> Result<T, String> {
+    let resp = Request::get(url)
+        .header(CSRF_HEADER, CSRF_VALUE)
+        .send()
+        .await
+        .map_err(net_err)?;
+    parse(resp).await
+}
+
+async fn send_json<T: DeserializeOwned>(
+    builder: RequestBuilder,
+    body: &impl Serialize,
+) -> Result<T, String> {
+    let data = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    let request = builder
+        .header(CSRF_HEADER, CSRF_VALUE)
+        .header("content-type", "application/json")
+        .body(data)
+        .map_err(|e| format!("构建请求失败：{e}"))?;
+    let resp = request.send().await.map_err(net_err)?;
+    parse(resp).await
+}
+
+async fn send_empty<T: DeserializeOwned>(builder: RequestBuilder) -> Result<T, String> {
+    let resp = builder
+        .header(CSRF_HEADER, CSRF_VALUE)
+        .send()
+        .await
+        .map_err(net_err)?;
+    parse(resp).await
+}
+
+fn ok_unit<T>(result: Result<T, String>) -> Result<(), String> {
+    result.map(|_| ())
+}
+
+
+// ---------------- 认证 ----------------
+
+pub async fn me() -> Result<Option<Me>, String> {
+    let resp = Request::get("/api/auth/me")
+        .header(CSRF_HEADER, CSRF_VALUE)
+        .send()
+        .await
+        .map_err(net_err)?;
+    let status = resp.status();
+    if status == 401 {
+        return Ok(None);
+    }
+    if (200..300).contains(&status) {
+        return resp
+            .json::<Me>()
+            .await
+            .map(Some)
+            .map_err(|e| format!("解析响应失败：{e}"));
+    }
+    Err(format!("请求失败（HTTP {status}）"))
+}
+
+pub async fn login(identifier: &str, password: &str) -> Result<Me, String> {
+    send_json(
+        Request::post("/api/auth/login"),
+        &serde_json::json!({ "identifier": identifier, "password": password }),
+    )
+    .await
+}
+
+pub async fn register(username: &str, email: &str, password: &str) -> Result<Me, String> {
+    send_json(
+        Request::post("/api/auth/register"),
+        &serde_json::json!({ "username": username, "email": email, "password": password }),
+    )
+    .await
+}
+
+pub async fn logout() -> Result<(), String> {
+    ok_unit(send_empty::<serde_json::Value>(Request::post("/api/auth/logout")).await)
+}
+
+pub async fn change_password(old_password: &str, new_password: &str) -> Result<(), String> {
+    ok_unit(
+        send_json::<serde_json::Value>(
+            Request::post("/api/auth/change-password"),
+            &serde_json::json!({ "old_password": old_password, "new_password": new_password }),
+        )
+        .await,
+    )
+}
+
+pub async fn forgot_password(email: &str) -> Result<ForgotResp, String> {
+    send_json(
+        Request::post("/api/auth/forgot-password"),
+        &serde_json::json!({ "email": email }),
+    )
+    .await
+}
+
+pub async fn reset_password(token: &str, new_password: &str) -> Result<(), String> {
+    ok_unit(
+        send_json::<serde_json::Value>(
+            Request::post("/api/auth/reset-password"),
+            &serde_json::json!({ "token": token, "new_password": new_password }),
+        )
+        .await,
+    )
+}
+
+// ---------------- 用户管理 ----------------
+
+pub async fn list_users(q: &str) -> Result<Vec<UserDto>, String> {
+    let query = js_sys::encode_uri_component(q)
+        .as_string()
+        .unwrap_or_default();
+    get_json(&format!("/api/users?q={query}")).await
+}
+
+pub async fn create_user(
+    username: &str,
+    email: &str,
+    password: &str,
+    status: &str,
+    role_ids: &[i64],
+) -> Result<UserDto, String> {
+    send_json(
+        Request::post("/api/users"),
+        &serde_json::json!({
+            "username": username,
+            "email": email,
+            "password": password,
+            "status": status,
+            "role_ids": role_ids
+        }),
+    )
+    .await
+}
+
+pub async fn update_user(
+    id: i64,
+    username: &str,
+    email: &str,
+    password: Option<&str>,
+    status: &str,
+) -> Result<UserDto, String> {
+    let mut body = serde_json::json!({
+        "username": username,
+        "email": email,
+        "status": status
+    });
+    if let Some(pw) = password {
+        body["password"] = serde_json::Value::String(pw.to_string());
+    }
+    send_json(Request::patch(&format!("/api/users/{id}")), &body).await
+}
+
+pub async fn delete_user(id: i64) -> Result<(), String> {
+    ok_unit(send_empty::<serde_json::Value>(Request::delete(&format!("/api/users/{id}"))).await)
+}
+
+pub async fn set_user_roles(id: i64, role_ids: &[i64]) -> Result<(), String> {
+    ok_unit(
+        send_json::<serde_json::Value>(
+            Request::put(&format!("/api/users/{id}/roles")),
+            &serde_json::json!({ "role_ids": role_ids }),
+        )
+        .await,
+    )
+}
+
+// ---------------- 角色与权限 ----------------
+
+pub async fn list_roles() -> Result<Vec<RoleDto>, String> {
+    get_json("/api/roles").await
+}
+
+pub async fn list_permissions() -> Result<Vec<PermissionDto>, String> {
+    get_json("/api/permissions").await
+}
+
+pub async fn create_role(
+    name: &str,
+    description: &str,
+    permission_codes: &[String],
+) -> Result<RoleDto, String> {
+    send_json(
+        Request::post("/api/roles"),
+        &serde_json::json!({
+            "name": name,
+            "description": description,
+            "permission_codes": permission_codes
+        }),
+    )
+    .await
+}
+
+pub async fn update_role(
+    id: i64,
+    description: &str,
+    permission_codes: Option<Vec<String>>,
+) -> Result<RoleDto, String> {
+    let mut body = serde_json::json!({ "description": description });
+    if let Some(codes) = permission_codes {
+        body["permission_codes"] = serde_json::json!(codes);
+    }
+    send_json(Request::put(&format!("/api/roles/{id}")), &body).await
+}
+
+pub async fn delete_role(id: i64) -> Result<(), String> {
+    ok_unit(send_empty::<serde_json::Value>(Request::delete(&format!("/api/roles/{id}"))).await)
+}
+
+// ---------------- 审计日志 ----------------
+
+pub async fn list_audit(page: i64, limit: i64) -> Result<AuditPage, String> {
+    get_json(&format!("/api/audit?page={page}&limit={limit}")).await
+}

@@ -1,0 +1,22 @@
+# Rust / Cargo
+/target
+**/target
+**/*.rs.bk
+
+# 环境变量与密钥（绝不提交）
+.env
+.env.*
+!.env.example
+*令牌*
+*secret*
+*.pem
+*.key
+
+# 前端构建产物
+frontend/dist
+frontend/.trunk
+.trunk
+
+# 日志与临时文件
+*.log
+.tmp/

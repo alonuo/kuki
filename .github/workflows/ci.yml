@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: 后端编译 / 单元测试 / 冒烟测试
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: user_panel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d user_panel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/user_panel
+      APP_ENV: development
+      PORT: "3000"
+      ADMIN_USERNAME: admin
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: Admin@12345
+      EXPOSE_RESET_TOKEN: "true"
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+      - name: 编译后端
+        run: cargo build
+      - name: 运行单元测试
+        run: cargo test
+      - name: 运行冒烟测试（启动服务 + 完整 API 流程）
+        run: bash ../scripts/smoke.sh
+      - name: 上传 Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-lock
+          path: backend/Cargo.lock
+          if-no-files-found: ignore
+
+  frontend:
+    name: 前端编译（Leptos WASM + Trunk）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.3
+      - name: 构建前端
+        run: trunk build --release
+      - name: 上传前端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: 上传 Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-lock
+          path: frontend/Cargo.lock
+          if-no-files-found: ignore
+
+  docker:
+    name: Docker 镜像构建
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: 构建镜像（不推送）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: user-panel:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
