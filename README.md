@@ -219,8 +219,8 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | GET | `/api/db/tables/{schema}/{table}/structure` | `db:manage` | 表结构（字段、类型、可空、默认值、主键、索引） |
 | GET | `/api/db/tables/{schema}/{table}/rows?page=&limit=&sort=&order=&q=` | `db:manage` | 分页浏览表数据（limit ≤ 100，排序列白名单，`q` 任意列模糊搜索） |
 | GET | `/api/db/tables/{schema}/{table}/export?max_rows=` | `db:manage` | 导出表数据为 JSON 附件（最多 20000 行） |
-| GET | `/api/db/sessions` | `db:manage` | 数据库会话列表（`pg_stat_activity`，标记当前会话） |
-| POST | `/api/db/sessions/{pid}/terminate` | `db:manage` | 终止指定会话（拒绝终止当前请求自身会话） |
+| GET | `/api/db/sessions` | `db:manage` | 数据库会话列表（`pg_stat_activity`，标记面板自身连接池会话） |
+| POST | `/api/db/sessions/{pid}/terminate` | `db:manage` | 终止指定会话（拒绝终止面板自身连接池中的会话，返回 400） |
 | POST | `/api/db/maintenance` | `db:manage` | 维护：`analyze_all` / `analyze_table` / `vacuum_analyze_table` |
 | POST | `/api/db/query` | `db:manage` | 执行单条 SQL（默认只读，最多 500 行、超时 8 秒；`allow_write=true` 时在事务内执行写操作 / DDL，超时 15 秒） |
 
@@ -351,7 +351,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 ## 数据库管理（PostgreSQL，仅 `db:manage` 管理员）
 
 - **入口**：管理员侧边栏「数据库管理」页（`DbAdminPage`；迁移 `0011_db_admin.sql` 新增权限 `db:manage`，默认仅授予 `admin`；后端实现在 `backend/src/db_admin.rs` 与 `backend/src/routes/db.rs`）。
-- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL），可终止其他会话（`pg_terminate_backend`，前端二次确认），**拒绝终止当前请求自身会话**（返回 400）。
+- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL）；面板连接池设置了 `application_name=user-panel`，能识别并**保护面板自身连接池中的会话**（当前会话与同应用会话都拒绝终止，返回 400），可终止其他外部客户端的会话（`pg_terminate_backend`，前端二次确认）。
 - **数据表**：表列表（schema、表名、行数估算、占用空间）→ 点「浏览数据」或「查看结构」展开：
   - 「结构」页签：字段（列名 / 数据类型 / 是否可空 / 默认值 / 主键）与索引定义；
   - 「数据」页签：分页（每页 30 / 50 / 100 行，后端上限 100）、按任意列升 / 降序排序（排序列必须存在于系统表）、任意列模糊搜索（`列::text ILIKE '%关键词%'`）、显示真实 `count(*)` 与总页数；

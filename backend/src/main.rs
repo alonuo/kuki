@@ -62,9 +62,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "starting user-panel backend"
     );
 
+    let connect_opts = config
+        .database_url
+        .parse::<sqlx::postgres::PgConnectOptions>()?
+        .application_name("user-panel");
     let pool = PgPoolOptions::new()
         .max_connections(10)
-        .connect(&config.database_url)
+        .connect_with(connect_opts)
         .await?;
 
     sqlx::migrate!("./migrations").run(&pool).await?;

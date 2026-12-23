@@ -703,7 +703,7 @@ expect_eq "$(echo "$m3" | jq -r .ok)" "true" "analyze whole database"
 # 会话列表与终止：拒绝终止自身会话（400）；不存在的 pid 返回 ok=false
 dbsess=$(api "$ADMIN_JAR" GET /api/db/sessions)
 expect_eq "$(echo "$dbsess" | jq -r 'length >= 1')" "true" "sessions list not empty"
-expect_eq "$(echo "$dbsess" | jq -r '[.[] | select(.is_self==true)] | length')" "1" "sessions marks current session"
+expect_eq "$(echo "$dbsess" | jq -r '[.[] | select(.is_self==true)] | length >= 1')" "true" "sessions marks panel-owned sessions"
 OWN_PID=$(echo "$dbsess" | jq -r '[.[] | select(.is_self==true)][0].pid')
 code=$(status_code "$ADMIN_JAR" POST "/api/db/sessions/$OWN_PID/terminate" '{}')
 expect_eq "$code" "400" "terminating own session rejected"

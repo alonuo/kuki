@@ -230,7 +230,7 @@ fn DbOverviewTab() -> impl IntoView {
                             <button type="button" class="btn btn-secondary" prop:disabled=move || analyzing.get() on:click=move |_| analyze_all()>
                                 {move || if analyzing.get() { "分析中…" } else { "ANALYZE 全库（更新统计信息）" }}
                             </button>
-                            <span class="muted small">"ANALYZE 不会锁表，可安全执行；页面会话无法自行终止（需在数据库侧断开），其他会话可在下方列表中终止。"</span>
+                            <span class="muted small">"ANALYZE 不会锁表，可安全执行；面板自身连接池中的会话受保护、无法在此终止，其他外部客户端会话可在下方列表中终止。"</span>
                         </div>
                     </div>
                 }

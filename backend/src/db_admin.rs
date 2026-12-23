@@ -10,7 +10,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{Column, PgPool, Row};
+use sqlx::{Column, Executor, PgPool};
 
 use crate::error::ApiError;
 
@@ -383,10 +383,11 @@ pub async fn overview(pool: &PgPool) -> Result<DbOverview, ApiError> {
 pub async fn list_sessions(pool: &PgPool) -> Result<Vec<SessionInfo>, ApiError> {
     let rows = sqlx::query_as::<_, SessionInfo>(
         "SELECT pid, usename, application_name, host(client_addr) AS client, state, \
-         COALESCE(query, '') AS query, backend_start, state_change, (pid = pg_backend_pid()) AS is_self \
+         COALESCE(query, '') AS query, backend_start, state_change, \
+         (pid = pg_backend_pid() OR application_name = current_setting('application_name')) AS is_self \
          FROM pg_stat_activity \
          WHERE datname = current_database() OR datname IS NULL \
-         ORDER BY (pid = pg_backend_pid()) DESC, state_change DESC NULLS LAST \
+         ORDER BY (pid = pg_backend_pid() OR application_name = current_setting('application_name')) DESC, state_change DESC NULLS LAST \
          LIMIT 100",
     )
     .fetch_all(pool)
@@ -394,11 +395,25 @@ pub async fn list_sessions(pool: &PgPool) -> Result<Vec<SessionInfo>, ApiError> 
     Ok(rows)
 }
 
-/// 终止指定会话（不允许终止当前会话自身）。返回是否成功发送终止信号。
+/// 终止指定会话（不允许终止面板自身连接池中的会话）。返回是否成功发送终止信号。
 pub async fn terminate_session(pool: &PgPool, pid: i32) -> Result<bool, ApiError> {
-    let (own_pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()").fetch_one(pool).await?;
+    let (own_pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(pool)
+        .await?;
     if pid == own_pid {
         return Err(ApiError::bad_request("不能终止正在执行本次请求的数据库会话"));
+    }
+    let (same_app,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+         WHERE pid = $1 AND application_name = current_setting('application_name'))",
+    )
+    .bind(pid)
+    .fetch_one(pool)
+    .await?;
+    if same_app {
+        return Err(ApiError::bad_request(
+            "不能终止面板自身连接池中的会话（请在数据库侧或重启面板处理）",
+        ));
     }
     let (ok,): (bool,) = sqlx::query_as("SELECT pg_terminate_backend($1)")
         .bind(pid)
@@ -751,14 +766,12 @@ pub async fn run_query(pool: &PgPool, sql: &str, allow_write: bool) -> Result<Qu
             .execute(&mut *tx)
             .await?;
         let cols_sql = wrap_columns_query(inner);
-        let col_rows = sqlx::query(&cols_sql)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(map_sql_error)?;
-        let columns: Vec<String> = col_rows
-            .first()
-            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-            .unwrap_or_default();
+        let described = (&mut *tx).describe(&cols_sql).await.map_err(map_sql_error)?;
+        let columns: Vec<String> = described
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
         let wrapped = wrap_json_query(inner, MAX_QUERY_ROWS);
         let val: Value = sqlx::query_scalar(&wrapped)
             .fetch_one(&mut *tx)
