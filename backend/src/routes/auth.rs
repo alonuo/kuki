@@ -125,6 +125,8 @@ pub async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginReq>,
 ) -> Result<Response, ApiError> {
+    let client_ip = audit::client_ip(&headers);
+    check_login_rate_limit(&state, &client_ip).await?;
     let identifier = body.identifier.trim();
     let row: Option<(i64, String, String, String, String)> = sqlx::query_as(
         "SELECT id, username, email, password_hash, status FROM users \
@@ -319,7 +321,41 @@ pub async fn forgot_password(
             .execute(&state.pool)
             .await?;
 
-            tracing::info!(user = %username, "已生成密码重置令牌（开发模式会随响应返回）");
+            let mut delivered = false;
+            if let Some(smtp) = state.config.smtp.as_ref() {
+                match crate::mail::send_reset_email(
+                    smtp,
+                    &email,
+                    &username,
+                    &raw_token,
+                    &state.config.app_base_url,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        delivered = true;
+                        tracing::info!(user = %username, "重置密码邮件已发送");
+                        payload["message"] = Value::String(
+                            "重置密码邮件已发送，请查收收件箱（30 分钟内有效）".to_string(),
+                        );
+                    }
+                    Err(e) => {
+                        tracing::error!(user = %username, "发送重置密码邮件失败：{e:?}");
+                        return Err(e);
+                    }
+                }
+            } else {
+                tracing::info!(
+                    user = %username,
+                    "未配置 SMTP，已生成密码重置令牌（开发模式会随响应返回）"
+                );
+            }
+
+            let detail = if delivered {
+                "申请重置密码（邮件已发送）"
+            } else {
+                "申请重置密码"
+            };
             audit::log(
                 &state.pool,
                 Some(user_id),
@@ -327,7 +363,7 @@ pub async fn forgot_password(
                 "auth.password_reset_request",
                 "user",
                 &user_id.to_string(),
-                "申请重置密码",
+                detail,
                 &audit::client_ip(&headers),
             )
             .await;
@@ -388,4 +424,23 @@ pub async fn reset_password(
     )
     .await;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// 登录限流：同一来源 IP 在窗口内失败次数达到上限后返回 429。
+async fn check_login_rate_limit(state: &AppState, ip: &str) -> Result<(), ApiError> {
+    let (failed,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'auth.login_failed' AND ip = $1 \
+         AND created_at > now() - ($2::double precision * interval '1 second')",
+    )
+    .bind(ip)
+    .bind(state.config.login_rate_limit_window_secs as f64)
+    .fetch_one(&state.pool)
+    .await?;
+    if failed >= state.config.login_rate_limit_max {
+        return Err(ApiError::TooManyRequests(format!(
+            "登录失败次数过多，请 {} 分钟后再试",
+            (state.config.login_rate_limit_window_secs + 59) / 60
+        )));
+    }
+    Ok(())
 }

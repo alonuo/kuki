@@ -434,3 +434,23 @@ pub async fn ls_mount(id: i64, dir: &str) -> Result<CloudLsResp, String> {
         .unwrap_or_default();
     get_json(&format!("/api/mounts/{id}/ls?dir={d}")).await
 }
+
+// ---------------- 转存 / 播放直链 ----------------
+
+pub async fn transfer_media(id: i64) -> Result<(), String> {
+    ok_unit(
+        send_json::<serde_json::Value>(
+            Request::post(&format!("/api/media/{id}/transfer")),
+            &serde_json::json!({}),
+        )
+        .await,
+    )
+}
+
+pub async fn play_media(id: i64) -> Result<PlayResp, String> {
+    send_json(
+        Request::post(&format!("/api/media/{id}/play")),
+        &serde_json::json!({}),
+    )
+    .await
+}

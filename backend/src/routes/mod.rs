@@ -2,6 +2,7 @@ pub mod audit;
 pub mod auth;
 pub mod cloud;
 pub mod media;
+pub mod media_transfer;
 pub mod roles;
 pub mod users;
 pub mod tmdb;
@@ -59,6 +60,8 @@ pub fn api_router() -> Router<AppState> {
         .route("/media/{id}/receive", post(media::receive_media))
         .route("/media/{id}/watched", post(media::mark_watched))
         .route("/media/{id}/cleanup", post(media::cleanup_media))
+        .route("/media/{id}/transfer", post(media_transfer::transfer_media))
+        .route("/media/{id}/play", post(media_transfer::play_media))
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route(
             "/mounts/{id}",

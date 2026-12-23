@@ -17,6 +17,8 @@ pub enum ApiError {
     /// 上游第三方接口调用失败
     BadGateway(String),
     Internal(String),
+    /// 触发限流（如登录失败次数过多）
+    TooManyRequests(String),
 }
 
 impl ApiError {
@@ -49,6 +51,7 @@ impl ApiError {
             Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
         }
     }
 
@@ -61,7 +64,8 @@ impl ApiError {
             | Self::Conflict(m)
             | Self::ServiceUnavailable(m)
             | Self::BadGateway(m)
-            | Self::Internal(m) => m,
+            | Self::Internal(m)
+            | Self::TooManyRequests(m) => m,
         }
     }
 }

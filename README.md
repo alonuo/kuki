@@ -105,6 +105,13 @@ docker run -d --name user-panel -p 3000:3000 \
 | `CK_ENCRYPTION_KEY` | 开发默认值；生产必填 | 加密网盘 CK 的密钥材料（任意高强度随机字符串，经 SHA-256 派生 AES-256 密钥） |
 | `TMDB_API_KEY` | 空 | TMDB API Key（v3 key 或 v4 Read Access Token）；配置后管理员才能使用 TMDB 刮削 |
 | `CLOUD_DRIVER_MOCK` | `false` | 仅开发/测试：网盘挂载浏览返回内置演示目录树；`APP_ENV=production` 时启用会启动失败 |
+| `LOGIN_RATE_LIMIT_MAX` | `5` | 同一 IP 在窗口内允许的失败登录次数上限（1-100），超过返回 429 |
+| `LOGIN_RATE_LIMIT_WINDOW_SECS` | `600` | 登录限流统计窗口（秒，10-86400） |
+| `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD` | 空 | 三项齐全才启用真实邮件找回密码；未配置走开发回退 |
+| `SMTP_PORT` | `465` | SMTP 端口（465 默认隐式 TLS，其他端口默认 STARTTLS） |
+| `SMTP_TLS` | 按端口自动 | `tls`（隐式 TLS）/ `starttls` / `none`（明文，仅本地测试） |
+| `SMTP_FROM` | 同 `SMTP_USERNAME` | 发件人（支持 `名称 <邮箱>` 格式） |
+| `APP_BASE_URL` | `http://localhost:3000` | 重置密码邮件正文里显示的面板地址 |
 
 ## API 一览
 
@@ -149,6 +156,8 @@ docker run -d --name user-panel -p 3000:3000 \
 | PUT | `/api/mounts/{id}` | `cloud:mount` | 编辑 / 停用 / 启用挂载 |
 | DELETE | `/api/mounts/{id}` | `cloud:mount` | 删除挂载记录（不删除网盘文件） |
 | GET | `/api/mounts/{id}/ls?dir=` | `cloud:mount` + 已绑定对应 CK | 只读浏览挂载目录（未配置演示模式时访问真实网盘） |
+| POST | `/api/media/{id}/transfer` | `media:read` + 已绑定对应 CK | 转存资源到本人网盘（真实驱动或 mock）并记录远端文件 |
+| POST | `/api/media/{id}/play` | `media:read` + 已转存未清理 | 获取本人网盘副本的临时播放/下载直链 |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -199,3 +208,12 @@ docker run -d --name user-panel -p 3000:3000 \
   - 115：`webapi.115.com/files` 文件列表接口；123：`www.123pan.com/api/file/list/new` 接口。两者均为网页端接口而非官方开放平台，字段可能随官方改版变化，代码集中在 `list_115` / `list_123` 两个函数内便于单点调整。
   - 开发 / 测试：设置 `CLOUD_DRIVER_MOCK=true` 后返回内置演示目录树（电影 / 剧集示例文件），不访问真实网盘；**生产环境（`APP_ENV=production`）禁止启用该开关**，否则启动失败。
 - 如需把远端挂载目录真正"映射为本地文件系统"或做 WebDAV / 直链播放，可在该驱动层之上接入 FUSE 或官方开放平台；当前实现定位为后端只读目录浏览器 + 挂载管理。
+
+## 登录限流 / 邮件找回密码 / 转存与直链播放
+
+- **登录限流**：`backend/src/routes/auth.rs` 的 `check_login_rate_limit` 统计同一来源 IP（优先取 `x-forwarded-for`，其次 `x-real-ip`）在窗口内的 `auth.login_failed` 审计记录，达到 `LOGIN_RATE_LIMIT_MAX`（默认 5）后返回 **429**「登录失败次数过多，请 N 分钟后再试」，窗口由 `LOGIN_RATE_LIMIT_WINDOW_SECS`（默认 600 秒）控制。复用审计表、无需额外存储；部署在反向代理后请确保代理正确设置 `x-forwarded-for`。
+- **真实邮件找回密码**：配置 `SMTP_HOST` / `SMTP_USERNAME` / `SMTP_PASSWORD`（可选 `SMTP_PORT` 默认 465、`SMTP_TLS=tls|starttls|none`、`SMTP_FROM`、`APP_BASE_URL`）后，`POST /api/auth/forgot-password` 通过 `lettre`（Tokio + Rustls）发送包含 30 分钟一次性重置令牌的邮件，响应不再回显令牌；发送失败返回 502。未配置 SMTP 时保持开发回退：令牌写入日志，开发模式默认随响应返回（`EXPOSE_RESET_TOKEN=true`）。
+- **转存到本人网盘**：`POST /api/media/{id}/transfer` 使用当前用户自己的 CK（解密后仅在内存中使用）调用 `cloud_transfer.rs::transfer_share`，把分享链接转存到用户本人网盘，并在 `user_media_receipts` 记录 `remote_file_id / remote_name / transferred_at`，状态置为 `received`；返回 `remote_file_id`、`remote_name` 等。
+- **直链播放**：`POST /api/media/{id}/play` 要求已转存（receipt 有 `remote_file_id` 且未清理），调用 `play_url` 换取临时播放/下载直链并返回 `{ url, provider, expires_hint, mock }`；过期或接口字段变化时返回 502 明确错误。前端「影视资源」卡片在转存后显示「播放」按钮。
+- **看完清理会删用户自己的网盘副本**：`POST /api/media/{id}/cleanup` 在标记已看完后，若该用户曾转存（`remote_file_id` 非空），先调用 `delete_file` 删除**用户本人网盘**中的副本（只用当前用户 CK；未绑 CK 会提示先绑定），再更新本人 receipt 为 `cleaned`；绝不会删除管理员资源、管理员网盘或其他用户数据，响应包含 `remote_deleted`。
+- **驱动与演示模式**：`CLOUD_DRIVER_MOCK=true`（仅非生产）下，转存/直链/删除使用确定性 mock 实现（`mock-<provider>-<hash>`、`https://mock.cdn.local/.../play.m3u8`），供 CI 冒烟测试覆盖完整流程。**真实 115 / 123 的转存、直链、删除接口集中在 `backend/src/cloud_transfer.rs`，属于对网页端非官方接口的尽力适配（115：`share/snap` + `share/receive` + `files/download` + `files/delete`；123：`share/get` + `share/save` + `file/download_info` + `file/delete`），未在本环境用真实账号验证，字段或路径随官方改版时可能在对应单点函数内调整。**

@@ -93,6 +93,9 @@ pub struct MediaDto {
     pub can_fetch: bool,
     /// 当前用户对该资源的接收/观看/清理状态：received / watched / cleaned；未接收为 null
     pub receipt_status: Option<String>,
+    /// 已转存到本人网盘时的远端文件名（用于前端展示“播放”按钮）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

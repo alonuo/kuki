@@ -1,7 +1,9 @@
 mod audit;
 mod cloud;
 mod cloud_driver;
+mod cloud_transfer;
 mod tmdb;
+mod mail;
 mod auth;
 mod config;
 mod error;

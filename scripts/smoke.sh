@@ -40,25 +40,28 @@ ADMIN_JAR="$JARS/admin.jar"; ADMIN2_JAR="$JARS/admin2.jar"
 ALICE_JAR="$JARS/alice.jar"; BOB_JAR="$JARS/bob.jar"; ANON_JAR="$JARS/anon.jar"
 touch "$ADMIN_JAR" "$ADMIN2_JAR" "$ALICE_JAR" "$BOB_JAR" "$ANON_JAR"
 
-post_json() { # jar method path json
+post_json() { # jar method path json [extra curl args...]
   local jar="$1" method="$2" path="$3" data="$4"
+  shift 4
   curl -sS -X "$method" -b "$jar" -c "$jar" \
     -H "Content-Type: application/json" -H "x-requested-with: user-panel" \
-    -d "$data" "$BASE$path"
+    "$@" -d "$data" "$BASE$path"
 }
 api() { # jar method path
   local jar="$1" method="$2" path="$3"
   curl -sS -X "$method" -b "$jar" -c "$jar" -H "x-requested-with: user-panel" "$BASE$path"
 }
-status_code() { # jar method path [json]
-  local jar="$1" method="$2" path="$3" data="${4:-}"
+status_code() { # jar method path [json] [extra curl args...]
+  local jar="$1" method="$2" path="$3" data=""
+  shift 3
+  if [ $# -gt 0 ]; then data="$1"; shift; fi
   if [ -n "$data" ]; then
     curl -sS -o /dev/null -w '%{http_code}' -X "$method" -b "$jar" -c "$jar" \
       -H "Content-Type: application/json" -H "x-requested-with: user-panel" \
-      -d "$data" "$BASE$path"
+      "$@" -d "$data" "$BASE$path"
   else
     curl -sS -o /dev/null -w '%{http_code}' -X "$method" -b "$jar" -c "$jar" \
-      -H "x-requested-with: user-panel" "$BASE$path"
+      -H "x-requested-with: user-panel" "$@" "$BASE$path"
   fi
 }
 expect_eq() {
@@ -236,6 +239,21 @@ rcv=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/receive" '{}')
 expect_eq "$(echo "$rcv" | jq -r .share_url)" "https://115cdn.com/s/abc123" "alice receives 115 media"
 rc=$(api "$ALICE_JAR" GET /api/media)
 expect_eq "$(echo "$rc" | jq -r '[.[] | select(.provider=="115")][0].receipt_status')" "received" "receipt_status received after receive"
+
+# 仅“接收”未转存时不能获取播放直链
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/play" '{}')
+expect_eq "$code" "400" "play before transfer rejected"
+
+# 真正转存到本人网盘（mock 驱动）并获取播放直链
+tr=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/transfer" '{}')
+expect_eq "$(echo "$tr" | jq -r .ok)" "true" "alice transfers 115 media to own drive"
+expect_eq "$(echo "$tr" | jq -r '.remote_file_id | startswith("mock-115-")')" "true" "transfer returns mock remote id"
+expect_eq "$(echo "$tr" | jq -r '.remote_name | length > 0')" "true" "transfer returns remote name"
+ml2=$(api "$ALICE_JAR" GET /api/media)
+expect_eq "$(echo "$ml2" | jq -r '[.[] | select(.provider=="115")][0].remote_name | length > 0')" "true" "media list exposes remote_name after transfer"
+pl=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/play" '{}')
+expect_eq "$(echo "$pl" | jq -r .mock)" "true" "play returns mock direct link in mock mode"
+expect_eq "$(echo "$pl" | jq -r '.url | startswith("https://mock.cdn.local/115/")')" "true" "play url points to mock cdn"
 code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/cleanup" '{}')
 expect_eq "$code" "400" "cleanup before watching rejected"
 
@@ -246,6 +264,9 @@ expect_eq "$(echo "$rc" | jq -r '[.[] | select(.provider=="115")][0].receipt_sta
 
 cln=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/cleanup" '{}')
 expect_eq "$(echo "$cln" | jq -r .scope)" "user_receipt_only" "cleanup only touches user's own receipt"
+expect_eq "$(echo "$cln" | jq -r .remote_deleted)" "true" "cleanup deleted user's remote copy"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/play" '{}')
+expect_eq "$code" "400" "play after cleanup rejected"
 rc=$(api "$ALICE_JAR" GET /api/media)
 expect_eq "$(echo "$rc" | jq -r '[.[] | select(.provider=="115")][0].receipt_status')" "cleaned" "receipt_status cleaned after cleanup"
 
@@ -306,6 +327,19 @@ expect_eq "$(echo "$delmnt" | jq -r .remote_untouched)" "true" "deleting mount l
 code=$(status_code "$ADMIN_JAR" GET "/api/mounts/$MOUNT_ID/ls")
 expect_eq "$code" "404" "deleted mount returns 404"
 
+# 14e. 登录限流：同一 IP 连续失败 5 次后，第 6 次即使密码正确也返回 429；换 IP 不受影响
+RL_JAR="$JARS/rl.jar"; touch "$RL_JAR"
+for i in 1 2 3 4 5; do
+  code=$(status_code "$RL_JAR" POST /api/auth/login '{"identifier":"admin","password":"WrongPass9"}' -H "X-Forwarded-For: 203.0.113.77")
+  expect_eq "$code" "401" "rate limit: failed login #$i returns 401"
+done
+code=$(status_code "$RL_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}" -H "X-Forwarded-For: 203.0.113.77")
+expect_eq "$code" "429" "rate limit: 6th attempt returns 429"
+rlbody=$(post_json "$RL_JAR" POST /api/auth/login '{"identifier":"admin","password":"WrongPass9"}' -H "X-Forwarded-For: 203.0.113.77")
+expect_eq "$(echo "$rlbody" | jq -r '.error | length > 0')" "true" "rate limit returns error message"
+code=$(status_code "$RL_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}" -H "X-Forwarded-For: 203.0.113.88")
+expect_eq "$code" "200" "rate limit: other IP unaffected"
+
 cl=$(api "$ALICE_JAR" GET /api/me/cloud)
 expect_eq "$(echo "$cl" | jq -r 'length')" "2" "alice has two bound cookies"
 echo "$cl" | grep -q 'secret-seid-7890' && { echo "FAIL: full cookie leaked via list"; exit 1; }
@@ -349,7 +383,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2=$(api "$ADMIN2_JAR" GET "/api/audit?page=1&limit=100")
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete; do
   echo "$audit2" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

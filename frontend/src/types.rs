@@ -91,6 +91,9 @@ pub struct MediaDto {
     /// 当前用户对该资源的接收状态：received / watched / cleaned；未接收为 null
     #[serde(default)]
     pub receipt_status: Option<String>,
+    /// 已转存到本人网盘时的远端文件名（存在时才显示“播放”按钮）
+    #[serde(default)]
+    pub remote_name: Option<String>,
     #[serde(default)]
     pub share_url: Option<String>,
     #[serde(default)]
@@ -146,4 +149,14 @@ pub struct CloudLsResp {
     pub provider: String,
     pub dir: String,
     pub entries: Vec<CloudEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PlayResp {
+    pub url: String,
+    pub provider: String,
+    #[serde(default)]
+    pub expires_hint: String,
+    #[serde(default)]
+    pub mock: bool,
 }

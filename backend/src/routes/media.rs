@@ -106,6 +106,7 @@ fn to_dto(
     can_fetch: bool,
     include_secret: bool,
     receipt_status: Option<String>,
+    remote_name: Option<String>,
 ) -> MediaDto {
     MediaDto {
         id: row.id,
@@ -120,6 +121,7 @@ fn to_dto(
         share_url: include_secret.then_some(row.share_url),
         access_code: include_secret.then_some(row.access_code),
         receipt_status,
+        remote_name,
     }
 }
 
@@ -131,7 +133,7 @@ async fn bound_providers(pool: &sqlx::PgPool, user_id: i64) -> Result<HashSet<St
     Ok(rows.into_iter().map(|(provider,)| provider).collect())
 }
 
-async fn load_media_row(pool: &sqlx::PgPool, id: i64) -> Result<MediaRow, ApiError> {
+pub(crate) async fn load_media_row(pool: &sqlx::PgPool, id: i64) -> Result<MediaRow, ApiError> {
     let sql = format!("SELECT {MEDIA_COLS} FROM media_resources WHERE id = $1");
     let row: Option<MediaRow> = sqlx::query_as(&sql).bind(id).fetch_optional(pool).await?;
     row.ok_or_else(|| ApiError::not_found("资源不存在"))
@@ -151,20 +153,33 @@ pub async fn list_media(
 
     let sql = format!("SELECT {MEDIA_COLS} FROM media_resources ORDER BY id DESC LIMIT 500");
     let rows: Vec<MediaRow> = sqlx::query_as(&sql).fetch_all(&state.pool).await?;
-    let receipt_rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT media_id, status FROM user_media_receipts WHERE user_id = $1",
+    let receipt_rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT media_id, status, remote_name FROM user_media_receipts WHERE user_id = $1",
     )
     .bind(actor.id)
     .fetch_all(&state.pool)
     .await?;
-    let receipts: std::collections::HashMap<i64, String> = receipt_rows.into_iter().collect();
+    let receipts: std::collections::HashMap<i64, (String, String)> = receipt_rows
+        .into_iter()
+        .map(|(media_id, status, remote_name)| (media_id, (status, remote_name)))
+        .collect();
 
     let items = rows
         .into_iter()
         .map(|row| {
             let can_fetch = bound.contains(&row.provider);
-            let receipt_status = receipts.get(&row.id).cloned();
-            to_dto(row, can_fetch, include_secret, receipt_status)
+            let (receipt_status, remote_name) = match receipts.get(&row.id) {
+                Some((status, remote_name)) => (
+                    Some(status.clone()),
+                    if remote_name.is_empty() {
+                        None
+                    } else {
+                        Some(remote_name.clone())
+                    },
+                ),
+                None => (None, None),
+            };
+            to_dto(row, can_fetch, include_secret, receipt_status, remote_name)
         })
         .collect();
     Ok(Json(items))
@@ -214,7 +229,7 @@ pub async fn create_media(
     .await;
 
     let row = load_media_row(&state.pool, id).await?;
-    Ok(Json(to_dto(row, true, true, None)))
+    Ok(Json(to_dto(row, true, true, None, None)))
 }
 
 pub async fn update_media(
@@ -284,7 +299,7 @@ pub async fn update_media(
     .await;
 
     let row = load_media_row(&state.pool, id).await?;
-    Ok(Json(to_dto(row, true, true, None)))
+    Ok(Json(to_dto(row, true, true, None, None)))
 }
 
 pub async fn delete_media(
@@ -474,6 +489,7 @@ pub async fn mark_watched(
 }
 
 /// 看完后清理：只标记/清理“当前用户自己的接收副本”，绝不删除管理员的资源或网盘内容。
+/// 看完后清理：删除“当前用户自己网盘中的副本”（若曾转存），并清理本地接收记录；绝不删除管理员的资源或网盘内容。
 pub async fn cleanup_media(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -483,20 +499,20 @@ pub async fn cleanup_media(
     actor.require("media:read")?;
 
     let row = load_media_row(&state.pool, id).await?;
-    let existing: Option<(String,)> = sqlx::query_as(
-        "SELECT status FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT status, remote_file_id FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
     )
     .bind(actor.id)
     .bind(id)
     .fetch_optional(&state.pool)
     .await?;
-    let status = match existing {
+    let (status, remote_file_id) = match existing {
         None => {
             return Err(ApiError::bad_request(
-                "请先接收该资源，看完并标记后再清理",
+                "请先转存/接收该资源，看完并标记后再清理",
             ))
         }
-        Some((status,)) => status,
+        Some(v) => v,
     };
     match status.as_str() {
         "watched" => {}
@@ -506,6 +522,33 @@ pub async fn cleanup_media(
                 "请先标记为已看完，再清理你的转存副本",
             ))
         }
+    }
+
+    // 如果用户曾把资源转存到自己的网盘，先删除“用户本人网盘中的副本”（只用当前用户自己的 CK）
+    let mut remote_deleted = false;
+    if !remote_file_id.is_empty() {
+        let cookie: Option<(String,)> = sqlx::query_as(
+            "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
+        )
+        .bind(actor.id)
+        .bind(&row.provider)
+        .fetch_optional(&state.pool)
+        .await?;
+        let Some((ciphertext,)) = cookie else {
+            return Err(ApiError::bad_request(format!(
+                "请先绑定 {} 网盘 CK，以便清理你网盘中的副本（不会影响管理员资源）",
+                row.provider
+            )));
+        };
+        let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+        crate::cloud_transfer::delete_file(
+            state.config.cloud_driver_mock,
+            &row.provider,
+            &plain_cookie,
+            &remote_file_id,
+        )
+        .await?;
+        remote_deleted = true;
     }
 
     // 仅更新当前用户自己的接收记录：
@@ -528,8 +571,8 @@ pub async fn cleanup_media(
         "media",
         &id.to_string(),
         &format!(
-            "看完后清理了用户本人的副本《{}》（不影响管理员资源与其他用户）",
-            row.title
+            "看完后清理了用户本人的副本《{}》（remote_deleted={}，不影响管理员资源与其他用户）",
+            row.title, remote_deleted
         ),
         &audit::client_ip(&headers),
     )
@@ -537,6 +580,7 @@ pub async fn cleanup_media(
     Ok(Json(json!({
         "ok": true,
         "status": "cleaned",
+        "remote_deleted": remote_deleted,
         "scope": "user_receipt_only"
     })))
 }

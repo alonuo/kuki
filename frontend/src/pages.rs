@@ -15,6 +15,7 @@ pub fn MediaPage() -> impl IntoView {
     let (loading, set_loading) = create_signal(false);
     let (msg, set_msg) = create_signal(String::new());
     let revealed = create_rw_signal::<Option<(String, FetchResp)>>(None);
+    let play_info = create_rw_signal::<Option<(String, PlayResp)>>(None);
 
     let reload = move || {
         set_loading.set(true);
@@ -72,6 +73,34 @@ pub fn MediaPage() -> impl IntoView {
                     set_msg.set(format!("已把《{title}》标记为看完，可点击“看完清理”删除你自己的副本"));
                     reload();
                 }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+
+    let transfer = move |m: MediaDto| {
+        let id = m.id;
+        let title = m.title.clone();
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api::transfer_media(id).await {
+                Ok(()) => {
+                    set_msg.set(format!("已把《{title}》转存到你的网盘，可点击“播放”获取直链"));
+                    reload();
+                }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+
+    let play = move |m: MediaDto| {
+        let id = m.id;
+        let title = m.title.clone();
+        set_err.set(String::new());
+        spawn_local(async move {
+            match api::play_media(id).await {
+                Ok(resp) => play_info.set(Some((title, resp))),
                 Err(e) => set_err.set(e),
             }
         });
@@ -140,6 +169,32 @@ pub fn MediaPage() -> impl IntoView {
                 }
             })}
 
+            {move || play_info.get().map(|(title, resp)| {
+                let url = resp.url.clone();
+                let hint = if resp.expires_hint.is_empty() {
+                    "直链可能有时效，过期请重新获取".to_string()
+                } else {
+                    resp.expires_hint.clone()
+                };
+                let provider = resp.provider.clone();
+                let mock_text = if resp.mock {
+                    "（演示直链 / mock 驱动，非真实网盘地址）".to_string()
+                } else {
+                    String::new()
+                };
+                view! {
+                    <div class="panel reveal-panel">
+                        <h3>"播放直链：" {title} <span class="muted small">{mock_text}</span></h3>
+                        <label class="field">
+                            <span>"直链地址（" {provider} "）"</span>
+                            <input type="text" readonly=true prop:value=move || url.clone()/>
+                        </label>
+                        <p class="muted small">{hint}</p>
+                        <p class="muted small">"请使用你自己的网盘账号/播放器打开该直链；直链仅代表你本人网盘中的副本，与管理员网盘无关。"</p>
+                    </div>
+                }
+            })}
+
             <div class="media-grid">
                 {move || items.get().into_iter().map(|m| {
                     let title = m.title.clone();
@@ -149,10 +204,21 @@ pub fn MediaPage() -> impl IntoView {
                     let poster = m.poster_url.clone();
                     let can_fetch = m.can_fetch;
                     let receipt_status = m.receipt_status.clone().unwrap_or_default();
+                    let has_remote = m
+                        .remote_name
+                        .as_deref()
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false);
+                    let transfer_label = if receipt_status == "received" || receipt_status == "watched" {
+                        "重新转存"
+                    } else {
+                        "转存到网盘"
+                    };
                     let badge_class = if provider == "115" { "badge badge-115" } else { "badge badge-123" };
                     let provider_for_hint = provider.clone();
                     let provider_for_cover = provider.clone();
-                    let m_receive = m.clone();
+                    let m_transfer = m.clone();
+                    let m_play = m.clone();
                     let m_watch = m.clone();
                     let m_clean = m.clone();
                     let m_fetch = m.clone();
@@ -187,13 +253,17 @@ pub fn MediaPage() -> impl IntoView {
                                     </div>
                                     <div class="row-actions">
                                         <button type="button" class="btn btn-ghost small" on:click=move |_| fetch(m_fetch.clone())>"获取链接"</button>
+                                        {if can_fetch && receipt_status != "cleaned" {
+                                            view! { <button type="button" class="btn btn-primary small" on:click=move |_| transfer(m_transfer.clone())>{transfer_label}</button> }.into_view()
+                                        } else { ().into_view() }}
+                                        {if has_remote && receipt_status != "cleaned" {
+                                            view! { <button type="button" class="btn btn-ghost small" on:click=move |_| play(m_play.clone())>"播放"</button> }.into_view()
+                                        } else { ().into_view() }}
                                         {if receipt_status == "watched" {
                                             view! { <button type="button" class="btn btn-danger small" on:click=move |_| cleanup(m_clean.clone())>"看完清理"</button> }.into_view()
                                         } else if receipt_status == "received" {
                                             view! { <button type="button" class="btn btn-secondary small" on:click=move |_| mark_watched(m_watch.clone())>"标记已看完"</button> }.into_view()
-                                        } else {
-                                            view! { <button type="button" class="btn btn-primary small" on:click=move |_| receive(m_receive.clone())>"接收资源"</button> }.into_view()
-                                        }}
+                                        } else { ().into_view() }}
                                     </div>
                                 </div>
                             </div>
