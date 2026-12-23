@@ -88,6 +88,9 @@ pub struct MediaDto {
     pub created_at: String,
     pub updated_at: String,
     pub can_fetch: bool,
+    /// 当前用户对该资源的接收状态：received / watched / cleaned；未接收为 null
+    #[serde(default)]
+    pub receipt_status: Option<String>,
     #[serde(default)]
     pub share_url: Option<String>,
     #[serde(default)]
@@ -101,4 +104,15 @@ pub struct FetchResp {
     pub provider: String,
     pub share_url: String,
     pub access_code: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TmdbItem {
+    pub tmdb_id: i64,
+    pub media_type: String,
+    pub title: String,
+    pub overview: String,
+    pub poster_url: String,
+    pub release_date: String,
+    pub vote_average: f64,
 }

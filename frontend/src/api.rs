@@ -338,3 +338,45 @@ pub async fn fetch_media(id: i64) -> Result<FetchResp, String> {
     )
     .await
 }
+
+// ---------------- 接收 / 看完 / 清理 ----------------
+
+pub async fn receive_media(id: i64) -> Result<FetchResp, String> {
+    send_json(
+        Request::post(&format!("/api/media/{id}/receive")),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn mark_media_watched(id: i64) -> Result<(), String> {
+    ok_unit(
+        send_json::<serde_json::Value>(
+            Request::post(&format!("/api/media/{id}/watched")),
+            &serde_json::json!({}),
+        )
+        .await,
+    )
+}
+
+pub async fn cleanup_media(id: i64) -> Result<(), String> {
+    ok_unit(
+        send_json::<serde_json::Value>(
+            Request::post(&format!("/api/media/{id}/cleanup")),
+            &serde_json::json!({}),
+        )
+        .await,
+    )
+}
+
+// ---------------- TMDB 刮削（管理员） ----------------
+
+pub async fn tmdb_search(query: &str, media_type: &str) -> Result<Vec<TmdbItem>, String> {
+    let q = js_sys::encode_uri_component(query)
+        .as_string()
+        .unwrap_or_default();
+    let t = js_sys::encode_uri_component(media_type)
+        .as_string()
+        .unwrap_or_default();
+    get_json(&format!("/api/tmdb/search?query={q}&media_type={t}")).await
+}

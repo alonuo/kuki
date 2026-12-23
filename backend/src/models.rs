@@ -91,6 +91,8 @@ pub struct MediaDto {
     pub updated_at: DateTime<Utc>,
     /// 当前用户是否已绑定对应网盘 CK，可调用获取接口
     pub can_fetch: bool,
+    /// 当前用户对该资源的接收/观看/清理状态：received / watched / cleaned；未接收为 null
+    pub receipt_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

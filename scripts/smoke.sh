@@ -224,6 +224,48 @@ expect_eq "$(echo "$bind2" | jq -r .provider)" "123" "alice binds 123 cookie"
 got2=$(post_json "$ALICE_JAR" POST "/api/media/$M123_ID/fetch" '{}')
 expect_eq "$(echo "$got2" | jq -r .share_url)" "https://www.123pan.com/s/xyz789" "fetch 123 media returns share url"
 
+# 14c. 接收 -> 看完 -> 清理（仅清理用户自己的副本，不影响管理员资源）与 TMDB 刮削权限
+rc=$(api "$ALICE_JAR" GET /api/media)
+expect_eq "$(echo "$rc" | jq -r '[.[] | select(.provider=="115")][0].receipt_status // "none"')" "none" "receipt_status none before receive"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/watched" '{}')
+expect_eq "$code" "400" "mark watched before receive rejected"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/cleanup" '{}')
+expect_eq "$code" "400" "cleanup before receive rejected"
+
+rcv=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/receive" '{}')
+expect_eq "$(echo "$rcv" | jq -r .share_url)" "https://115cdn.com/s/abc123" "alice receives 115 media"
+rc=$(api "$ALICE_JAR" GET /api/media)
+expect_eq "$(echo "$rc" | jq -r '[.[] | select(.provider=="115")][0].receipt_status')" "received" "receipt_status received after receive"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/cleanup" '{}')
+expect_eq "$code" "400" "cleanup before watching rejected"
+
+wtc=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/watched" '{}')
+expect_eq "$(echo "$wtc" | jq -r .status)" "watched" "alice marks 115 media watched"
+rc=$(api "$ALICE_JAR" GET /api/media)
+expect_eq "$(echo "$rc" | jq -r '[.[] | select(.provider=="115")][0].receipt_status')" "watched" "receipt_status watched after mark watched"
+
+cln=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/cleanup" '{}')
+expect_eq "$(echo "$cln" | jq -r .scope)" "user_receipt_only" "cleanup only touches user's own receipt"
+rc=$(api "$ALICE_JAR" GET /api/media)
+expect_eq "$(echo "$rc" | jq -r '[.[] | select(.provider=="115")][0].receipt_status')" "cleaned" "receipt_status cleaned after cleanup"
+
+# 管理员资源和网盘不受影响：资源仍在、管理员仍能看到链接，且管理员/其他用户没有该清理记录
+amedia=$(api "$ADMIN_JAR" GET "/api/media?include_secret=true")
+expect_eq "$(echo "$amedia" | jq -r --argjson id "$M115_ID" '.[] | select(.id==$id) | .share_url')" "https://115cdn.com/s/abc123" "admin media untouched after user cleanup"
+expect_eq "$(echo "$amedia" | jq -r --argjson id "$M115_ID" '.[] | select(.id==$id) | .receipt_status // "none"')" "none" "cleanup does not affect other users or admin receipt"
+got3=$(post_json "$ALICE_JAR" POST "/api/media/$M115_ID/fetch" '{}')
+expect_eq "$(echo "$got3" | jq -r .share_url)" "https://115cdn.com/s/abc123" "resource still fetchable after user cleanup"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/cleanup" '{}')
+expect_eq "$code" "400" "duplicate cleanup rejected"
+code=$(status_code "$ALICE_JAR" POST "/api/media/$M115_ID/watched" '{}')
+expect_eq "$code" "400" "mark watched after cleanup requires re-receive"
+
+# TMDB 刮削权限：仅管理员（media:manage）可调用；CI 未配置 TMDB_API_KEY 时返回 503
+code=$(status_code "$ALICE_JAR" GET "/api/tmdb/search?query=test&media_type=movie")
+expect_eq "$code" "403" "regular user cannot use tmdb search"
+code=$(status_code "$ADMIN_JAR" GET "/api/tmdb/search?query=test&media_type=movie")
+expect_eq "$code" "503" "tmdb search without api key returns 503"
+
 cl=$(api "$ALICE_JAR" GET /api/me/cloud)
 expect_eq "$(echo "$cl" | jq -r 'length')" "2" "alice has two bound cookies"
 echo "$cl" | grep -q 'secret-seid-7890' && { echo "FAIL: full cookie leaked via list"; exit 1; }
@@ -267,7 +309,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2=$(api "$ADMIN2_JAR" GET "/api/audit?page=1&limit=100")
-for action in auth.logout user.delete media.create media.update media.delete media.fetch cloud.bind_cookie cloud.unbind_cookie; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie; do
   echo "$audit2" | jq -e --arg a "$action" '.items[] | select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

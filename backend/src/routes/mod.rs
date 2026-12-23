@@ -4,6 +4,7 @@ pub mod cloud;
 pub mod media;
 pub mod roles;
 pub mod users;
+pub mod tmdb;
 
 use axum::{
     extract::Request,
@@ -53,6 +54,10 @@ pub fn api_router() -> Router<AppState> {
             put(media::update_media).delete(media::delete_media),
         )
         .route("/media/{id}/fetch", post(media::fetch_media))
+        .route("/tmdb/search", get(tmdb::search_tmdb))
+        .route("/media/{id}/receive", post(media::receive_media))
+        .route("/media/{id}/watched", post(media::mark_watched))
+        .route("/media/{id}/cleanup", post(media::cleanup_media))
 }
 
 async fn health() -> Json<serde_json::Value> {

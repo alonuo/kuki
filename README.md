@@ -103,6 +103,7 @@ docker run -d --name user-panel -p 3000:3000 \
 | `EXPOSE_RESET_TOKEN` | 开发模式 `true` | 忘记密码接口是否在响应中返回 `reset_token`（仅限开发调试；生产务必关闭） |
 | `COOKIE_SECURE` | 生产模式 `true` | 会话 Cookie 是否带 `Secure`（HTTPS 部署时开启） |
 | `CK_ENCRYPTION_KEY` | 开发默认值；生产必填 | 加密网盘 CK 的密钥材料（任意高强度随机字符串，经 SHA-256 派生 AES-256 密钥） |
+| `TMDB_API_KEY` | 空 | TMDB API Key（v3 key 或 v4 Read Access Token）；配置后管理员才能使用 TMDB 刮削 |
 
 ## API 一览
 
@@ -138,6 +139,10 @@ docker run -d --name user-panel -p 3000:3000 \
 | PUT | `/api/media/{id}` | `media:manage` | 编辑资源 |
 | DELETE | `/api/media/{id}` | `media:manage` | 删除资源 |
 | POST | `/api/media/{id}/fetch` | `media:read` + 已绑定对应 CK | 获取分享链接与提取码（写入审计日志） |
+| POST | `/api/media/{id}/receive` | `media:read` + 已绑定对应 CK | 接收资源到自己账号（receipt=received），返回链接与提取码 |
+| POST | `/api/media/{id}/watched` | `media:read` | 标记已看完（receipt=watched） |
+| POST | `/api/media/{id}/cleanup` | `media:read` | 看完后清理：仅清理当前用户自己的副本（receipt=cleaned），不影响管理员资源或其他用户 |
+| GET | `/api/tmdb/search?query=&media_type=movie\|tv` | `media:manage` | TMDB 刮削搜索（未配置 TMDB_API_KEY 返回 503） |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -169,3 +174,12 @@ docker run -d --name user-panel -p 3000:3000 \
 - **获取资源**：`POST /api/media/{id}/fetch` 要求当前用户已绑定与资源相同网盘的 CK，否则返回 400「请先绑定…」；成功后返回分享链接与提取码并写入审计日志（`media.fetch`）。资源列表对普通用户隐藏链接与提取码（`?include_secret=true` 仅对 `media:manage` 生效）。
 - **权限**：新增 `media:read`（浏览/获取资源，默认授予 `user` 与 `admin`）与 `media:manage`（发布/编辑/删除资源，仅 `admin`）。
 - **边界与合规**：本功能只负责「资源目录 + CK 安全托管 + 取用鉴权」，不内置任何绕过网盘官方接口的抓取/转存逻辑；请确保发布的资源拥有合法授权，并遵守 115 / 123 网盘的服务条款。如需接入官方开放平台（如 115 开放平台、123 开放平台）实现自动转存/直链，可在 `backend/src/cloud.rs` 中基于已加密保存的 CK 扩展适配器。
+
+## TMDB 刮削与「接收 → 看完 → 清理」
+
+- **TMDB 刮削（仅管理员）**：配置 `TMDB_API_KEY` 后，拥有 `media:manage` 权限的管理员可在「资源管理 → 发布/编辑资源」中搜索 TMDB（电影 / 剧集），点击「填入」自动填充标题、分类、简介与海报链接。后端接口 `GET /api/tmdb/search?query=&media_type=movie|tv` 仅管理员可调用（普通用户返回 403）；未配置 `TMDB_API_KEY` 时返回 503。支持 v3 API Key 或 v4 Read Access Token（以 `eyJ` 开头的 JWT 自动走 `Authorization: Bearer`）。
+- **接收 → 看完 → 清理**：用户接收资源后记录在 `user_media_receipts`（`received` → `watched` → `cleaned`）：
+  - `POST /api/media/{id}/receive`：需已绑定对应网盘 CK；记录「已接收」并返回分享链接与提取码。
+  - `POST /api/media/{id}/watched`：标记自己已看完（仅更新自己的接收记录）。
+  - `POST /api/media/{id}/cleanup`：仅允许在「已看完」后执行；**只清理当前用户自己的接收副本**（SQL 限定 `WHERE user_id = 当前用户`），不会删除管理员的资源、分享链接或网盘内容，也不影响其他用户；接口返回 `scope: "user_receipt_only"` 并写入审计日志 `media.cleanup`。
+  - 清理后如想再看，可重新「接收资源」（状态回到 `received`）。

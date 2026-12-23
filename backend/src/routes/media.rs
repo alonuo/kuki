@@ -101,7 +101,12 @@ fn clean_description(description: &str) -> Result<String, ApiError> {
     Ok(description)
 }
 
-fn to_dto(row: MediaRow, can_fetch: bool, include_secret: bool) -> MediaDto {
+fn to_dto(
+    row: MediaRow,
+    can_fetch: bool,
+    include_secret: bool,
+    receipt_status: Option<String>,
+) -> MediaDto {
     MediaDto {
         id: row.id,
         title: row.title,
@@ -114,6 +119,7 @@ fn to_dto(row: MediaRow, can_fetch: bool, include_secret: bool) -> MediaDto {
         can_fetch,
         share_url: include_secret.then_some(row.share_url),
         access_code: include_secret.then_some(row.access_code),
+        receipt_status,
     }
 }
 
@@ -145,11 +151,20 @@ pub async fn list_media(
 
     let sql = format!("SELECT {MEDIA_COLS} FROM media_resources ORDER BY id DESC LIMIT 500");
     let rows: Vec<MediaRow> = sqlx::query_as(&sql).fetch_all(&state.pool).await?;
+    let receipt_rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT media_id, status FROM user_media_receipts WHERE user_id = $1",
+    )
+    .bind(actor.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let receipts: std::collections::HashMap<i64, String> = receipt_rows.into_iter().collect();
+
     let items = rows
         .into_iter()
         .map(|row| {
             let can_fetch = bound.contains(&row.provider);
-            to_dto(row, can_fetch, include_secret)
+            let receipt_status = receipts.get(&row.id).cloned();
+            to_dto(row, can_fetch, include_secret, receipt_status)
         })
         .collect();
     Ok(Json(items))
@@ -199,7 +214,7 @@ pub async fn create_media(
     .await;
 
     let row = load_media_row(&state.pool, id).await?;
-    Ok(Json(to_dto(row, true, true)))
+    Ok(Json(to_dto(row, true, true, None)))
 }
 
 pub async fn update_media(
@@ -269,7 +284,7 @@ pub async fn update_media(
     .await;
 
     let row = load_media_row(&state.pool, id).await?;
-    Ok(Json(to_dto(row, true, true)))
+    Ok(Json(to_dto(row, true, true, None)))
 }
 
 pub async fn delete_media(
@@ -345,4 +360,183 @@ pub async fn fetch_media(
         share_url: row.share_url,
         access_code: row.access_code,
     }))
+}
+
+/// 用户接收资源：校验已绑定对应网盘 CK 并解密校验后，记录“已接收”状态并返回分享信息。
+pub async fn receive_media(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<FetchResp>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("media:read")?;
+
+    let row = load_media_row(&state.pool, id).await?;
+    let cookie: Option<(String,)> = sqlx::query_as(
+        "SELECT cookie_ciphertext FROM cloud_accounts WHERE user_id = $1 AND provider = $2",
+    )
+    .bind(actor.id)
+    .bind(&row.provider)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((ciphertext,)) = cookie else {
+        return Err(ApiError::bad_request(format!(
+            "请先在同账号的“网盘账号”页面绑定 {} 网盘 CK，再接收该资源",
+            row.provider
+        )));
+    };
+    cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+
+    // 只写入当前用户自己的接收记录；不触碰资源本身，也不触碰管理员网盘
+    sqlx::query(
+        "INSERT INTO user_media_receipts (user_id, media_id, status) VALUES ($1, $2, 'received') \
+         ON CONFLICT (user_id, media_id) DO UPDATE SET \
+             status = 'received', received_at = now(), watched_at = NULL, cleaned_at = NULL, updated_at = now()",
+    )
+    .bind(actor.id)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "media.receive",
+        "media",
+        &id.to_string(),
+        &format!("接收资源《{}》（{}）到自己账号", row.title, row.provider),
+        &audit::client_ip(&headers),
+    )
+    .await;
+
+    Ok(Json(FetchResp {
+        id: row.id,
+        title: row.title,
+        provider: row.provider,
+        share_url: row.share_url,
+        access_code: row.access_code,
+    }))
+}
+
+/// 标记自己已看完（仅更新当前用户的接收记录）。
+pub async fn mark_watched(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("media:read")?;
+
+    let row = load_media_row(&state.pool, id).await?;
+    let existing: Option<(String,)> = sqlx::query_as(
+        "SELECT status FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
+    )
+    .bind(actor.id)
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    match existing {
+        None => {
+            return Err(ApiError::bad_request(
+                "请先接收该资源，再标记为已看完",
+            ))
+        }
+        Some((status,)) if status == "cleaned" => {
+            return Err(ApiError::bad_request(
+                "该资源已清理，如需再次观看请先重新接收",
+            ))
+        }
+        Some(_) => {}
+    }
+
+    sqlx::query(
+        "UPDATE user_media_receipts SET status = 'watched', watched_at = now(), updated_at = now() \
+         WHERE user_id = $1 AND media_id = $2",
+    )
+    .bind(actor.id)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "media.watched",
+        "media",
+        &id.to_string(),
+        &format!("标记已看完《{}》", row.title),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "status": "watched" })))
+}
+
+/// 看完后清理：只标记/清理“当前用户自己的接收副本”，绝不删除管理员的资源或网盘内容。
+pub async fn cleanup_media(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = auth::require_user(&state, &headers).await?;
+    actor.require("media:read")?;
+
+    let row = load_media_row(&state.pool, id).await?;
+    let existing: Option<(String,)> = sqlx::query_as(
+        "SELECT status FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
+    )
+    .bind(actor.id)
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let status = match existing {
+        None => {
+            return Err(ApiError::bad_request(
+                "请先接收该资源，看完并标记后再清理",
+            ))
+        }
+        Some((status,)) => status,
+    };
+    match status.as_str() {
+        "watched" => {}
+        "cleaned" => return Err(ApiError::bad_request("该资源已清理，无需重复清理")),
+        _ => {
+            return Err(ApiError::bad_request(
+                "请先标记为已看完，再清理你的转存副本",
+            ))
+        }
+    }
+
+    // 仅更新当前用户自己的接收记录：
+    // 1) WHERE 条件限定 user_id = 当前用户，不可能影响其他用户或管理员；
+    // 2) 不执行任何 media_resources / 管理员网盘相关的删除动作。
+    sqlx::query(
+        "UPDATE user_media_receipts SET status = 'cleaned', cleaned_at = now(), updated_at = now() \
+         WHERE user_id = $1 AND media_id = $2 AND status = 'watched'",
+    )
+    .bind(actor.id)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+
+    audit::log(
+        &state.pool,
+        Some(actor.id),
+        &actor.username,
+        "media.cleanup",
+        "media",
+        &id.to_string(),
+        &format!(
+            "看完后清理了用户本人的副本《{}》（不影响管理员资源与其他用户）",
+            row.title
+        ),
+        &audit::client_ip(&headers),
+    )
+    .await;
+    Ok(Json(json!({
+        "ok": true,
+        "status": "cleaned",
+        "scope": "user_receipt_only"
+    })))
 }

@@ -13,6 +13,7 @@ pub fn MediaPage() -> impl IntoView {
     let (items, set_items) = create_signal(Vec::<MediaDto>::new());
     let (err, set_err) = create_signal(String::new());
     let (loading, set_loading) = create_signal(false);
+    let (msg, set_msg) = create_signal(String::new());
     let revealed = create_rw_signal::<Option<(String, FetchResp)>>(None);
 
     let reload = move || {
@@ -43,6 +44,65 @@ pub fn MediaPage() -> impl IntoView {
         });
     };
 
+    let receive = move |m: MediaDto| {
+        let id = m.id;
+        let title = m.title.clone();
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api::receive_media(id).await {
+                Ok(resp) => {
+                    revealed.set(Some((title.clone(), resp)));
+                    set_msg.set(format!("已接收《{title}》：已记录到你自己的账号，可打开链接转存 / 观看"));
+                    reload();
+                }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+
+    let mark_watched = move |m: MediaDto| {
+        let id = m.id;
+        let title = m.title.clone();
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api::mark_media_watched(id).await {
+                Ok(()) => {
+                    set_msg.set(format!("已把《{title}》标记为看完，可点击“看完清理”删除你自己的副本"));
+                    reload();
+                }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+
+    let cleanup = move |m: MediaDto| {
+        let id = m.id;
+        let title = m.title.clone();
+        let confirmed = web_sys::window()
+            .and_then(|w| {
+                let question = format!("确定清理《{title}》在你名下的副本吗？\n仅删除你自己的转存副本，不会删除管理员网盘中的原始资源。");
+                w.confirm_with_message(&question).ok()
+            })
+            .unwrap_or(false);
+        if !confirmed {
+            return;
+        }
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        spawn_local(async move {
+            match api::cleanup_media(id).await {
+                Ok(()) => {
+                    revealed.set(None);
+                    set_msg.set(format!("已清理《{title}》的用户副本（管理员资源不受影响）"));
+                    reload();
+                }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+
     view! {
         <div class="page">
             <header class="page-head">
@@ -56,6 +116,7 @@ pub fn MediaPage() -> impl IntoView {
             </header>
 
             {move || if err.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-error">{move || err.get()}</div> }.into_view() }}
+            {move || if msg.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-success">{move || msg.get()}</div> }.into_view() }}
 
             {move || revealed.get().map(|(title, resp)| {
                 let share_url = resp.share_url.clone();
@@ -87,9 +148,13 @@ pub fn MediaPage() -> impl IntoView {
                     let description = m.description.clone();
                     let poster = m.poster_url.clone();
                     let can_fetch = m.can_fetch;
+                    let receipt_status = m.receipt_status.clone().unwrap_or_default();
                     let badge_class = if provider == "115" { "badge badge-115" } else { "badge badge-123" };
                     let provider_for_hint = provider.clone();
                     let provider_for_cover = provider.clone();
+                    let m_receive = m.clone();
+                    let m_watch = m.clone();
+                    let m_clean = m.clone();
                     let m_fetch = m.clone();
                     view! {
                         <div class="panel media-card">
@@ -108,12 +173,28 @@ pub fn MediaPage() -> impl IntoView {
                                 {if category.is_empty() { ().into_view() } else { view! { <div><span class="badge badge-cat">{category.clone()}</span></div> }.into_view() }}
                                 <p class="muted media-desc">{if description.is_empty() { "暂无简介".to_string() } else { description.clone() }}</p>
                                 <div class="media-foot">
-                                    {if can_fetch {
-                                        view! { <span class="badge badge-ok">"已绑定 CK，可获取"</span> }.into_view()
-                                    } else {
-                                        view! { <span class="badge badge-off">{format!("未绑定 {provider_for_hint} CK")}</span> }.into_view()
-                                    }}
-                                    <button type="button" class="btn btn-primary small" on:click=move |_| fetch(m_fetch.clone())>"获取资源"</button>
+                                    <div class="chips">
+                                        {if !can_fetch {
+                                            view! { <span class="badge badge-off">{format!("未绑定 {provider_for_hint} CK")}</span> }.into_view()
+                                        } else {
+                                            match receipt_status.as_str() {
+                                                "received" => view! { <span class="badge badge-ok">"已接收 · 待观看"</span> }.into_view(),
+                                                "watched" => view! { <span class="badge badge-wait">"已看完 · 待清理"</span> }.into_view(),
+                                                "cleaned" => view! { <span class="badge badge-cat">"已清理"</span> }.into_view(),
+                                                _ => view! { <span class="badge badge-ok">"已绑定 CK，可接收"</span> }.into_view(),
+                                            }
+                                        }}
+                                    </div>
+                                    <div class="row-actions">
+                                        <button type="button" class="btn btn-ghost small" on:click=move |_| fetch(m_fetch.clone())>"获取链接"</button>
+                                        {if receipt_status == "watched" {
+                                            view! { <button type="button" class="btn btn-danger small" on:click=move |_| cleanup(m_clean.clone())>"看完清理"</button> }.into_view()
+                                        } else if receipt_status == "received" {
+                                            view! { <button type="button" class="btn btn-secondary small" on:click=move |_| mark_watched(m_watch.clone())>"标记已看完"</button> }.into_view()
+                                        } else {
+                                            view! { <button type="button" class="btn btn-primary small" on:click=move |_| receive(m_receive.clone())>"接收资源"</button> }.into_view()
+                                        }}
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -268,6 +349,10 @@ pub fn MediaAdminPage() -> impl IntoView {
     let (f_desc, set_f_desc) = create_signal(String::new());
     let (f_poster, set_f_poster) = create_signal(String::new());
     let (saving, set_saving) = create_signal(false);
+    let (tmdb_query, set_tmdb_query) = create_signal(String::new());
+    let (tmdb_type, set_tmdb_type) = create_signal("movie".to_string());
+    let (tmdb_results, set_tmdb_results) = create_signal(Vec::<TmdbItem>::new());
+    let (tmdb_busy, set_tmdb_busy) = create_signal(false);
 
     let reload = move || {
         set_loading.set(true);
@@ -310,6 +395,52 @@ pub fn MediaAdminPage() -> impl IntoView {
         set_err.set(String::new());
         set_msg.set(String::new());
         set_form_open.set(true);
+    };
+
+    let run_tmdb = move || {
+        let query = tmdb_query.get_untracked().trim().to_string();
+        let media_type = tmdb_type.get_untracked();
+        if query.is_empty() {
+            set_err.set("请输入要刮削的片名关键词".into());
+            return;
+        }
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        set_tmdb_busy.set(true);
+        spawn_local(async move {
+            match api::tmdb_search(&query, &media_type).await {
+                Ok(list) => {
+                    set_tmdb_busy.set(false);
+                    if list.is_empty() {
+                        set_msg.set("TMDB 未找到匹配结果，请换个关键词或切换电影/剧集".into());
+                    }
+                    set_tmdb_results.set(list);
+                }
+                Err(e) => {
+                    set_tmdb_busy.set(false);
+                    set_err.set(e);
+                }
+            }
+        });
+    };
+
+    let fill_from_tmdb = move |t: TmdbItem| {
+        set_f_title.set(t.title.clone());
+        set_f_category.set(if t.media_type == "tv" {
+            "剧集".to_string()
+        } else {
+            "电影".to_string()
+        });
+        if !t.overview.is_empty() {
+            set_f_desc.set(t.overview.clone());
+        }
+        if !t.poster_url.is_empty() {
+            set_f_poster.set(t.poster_url.clone());
+        }
+        set_msg.set(format!(
+            "已从 TMDB 填入《{}》（tmdb_id={}），请核对后保存",
+            t.title, t.tmdb_id
+        ));
     };
 
     let save = move || {
@@ -392,6 +523,41 @@ pub fn MediaAdminPage() -> impl IntoView {
             {move || form_open.get().then(|| view! {
                 <div class="panel form-panel">
                     <h3>{move || if edit_id.get().is_some() { "编辑资源" } else { "发布新资源" }}</h3>
+                    <div class="tmdb-box">
+                        <div class="tmdb-head">
+                            <strong>"TMDB 刮削"</strong>
+                            <span class="muted small">"搜索电影 / 剧集，一键填入标题、分类、简介与海报（需管理员配置 TMDB_API_KEY）"</span>
+                        </div>
+                        <div class="tmdb-bar">
+                            <input type="text" placeholder="输入片名，如：星际穿越" prop:value=move || tmdb_query.get() on:input=move |ev| set_tmdb_query.set(event_target_value(&ev))/>
+                            <select on:change=move |ev| set_tmdb_type.set(event_target_value(&ev))>
+                                <option value="movie" prop:selected=move || tmdb_type.get() == "movie">"电影"</option>
+                                <option value="tv" prop:selected=move || tmdb_type.get() == "tv">"剧集"</option>
+                            </select>
+                            <button type="button" class="btn btn-secondary" prop:disabled=move || tmdb_busy.get() on:click=move |_| run_tmdb()>{move || if tmdb_busy.get() { "搜索中…" } else { "TMDB 搜索" }}</button>
+                        </div>
+                        {move || if tmdb_results.get().is_empty() { ().into_view() } else { view! {
+                            <div class="tmdb-results">
+                                {move || tmdb_results.get().into_iter().map(|t| {
+                                    let t_fill = t.clone();
+                                    let title = t.title.clone();
+                                    let year: String = t.release_date.chars().take(4).collect();
+                                    let score = format!("{:.1}", t.vote_average);
+                                    let overview: String = if t.overview.is_empty() { "（暂无简介）".to_string() } else { t.overview.chars().take(90).collect() };
+                                    view! {
+                                        <div class="tmdb-item">
+                                            <div class="tmdb-item-info">
+                                                <strong>{title}</strong>
+                                                <span class="muted small">{year} " · 评分 " {score}</span>
+                                                <span class="muted small tmdb-overview">{overview}</span>
+                                            </div>
+                                            <button type="button" class="btn btn-primary small" on:click=move |_| fill_from_tmdb(t_fill.clone())>"填入"</button>
+                                        </div>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        }.into_view() }}
+                    </div>
                     <div class="grid-2">
                         <label class="field">
                             <span>"标题"</span>

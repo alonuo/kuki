@@ -928,3 +928,72 @@ textarea:focus {
 input[readonly] {
   background: #f7f9fd;
 }
+
+.badge-wait {
+  background: #fff4e0;
+  color: #a86512;
+}
+
+/* ---------- TMDB 刮削 ---------- */
+.tmdb-box {
+  border: 1px solid #d8e2fb;
+  background: #f2f6ff;
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+
+.tmdb-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.tmdb-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.tmdb-bar input {
+  flex: 1;
+}
+
+.tmdb-bar select {
+  width: 110px;
+}
+
+.tmdb-results {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.tmdb-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+
+.tmdb-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tmdb-overview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

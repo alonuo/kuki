@@ -21,6 +21,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
 aes-gcm = "0.10"
 base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # 让 debug 构建里 Argon2 哈希也足够快（本地开发登录与测试更顺畅）
 [profile.dev.package.argon2]

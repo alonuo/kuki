@@ -15,6 +15,8 @@ pub struct Config {
     pub admin_password: Option<String>,
     /// 用于加密网盘 CK 的密钥材料（经 SHA-256 派生为 AES-256 密钥）
     pub ck_secret: String,
+    /// TMDB API Key（v3 key 或 v4 Read Access Token）；未配置时刮削接口返回 503
+    pub tmdb_api_key: Option<String>,
 }
 
 fn env_bool(name: &str) -> Option<bool> {
@@ -48,6 +50,10 @@ impl Config {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "admin@example.com".into());
         let admin_password = env::var("ADMIN_PASSWORD").ok().filter(|v| !v.is_empty());
+        let tmdb_api_key = env::var("TMDB_API_KEY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
 
         let ck_secret = match env::var("CK_ENCRYPTION_KEY") {
             Ok(value) if !value.trim().is_empty() => value,
@@ -71,6 +77,7 @@ impl Config {
             admin_email,
             admin_password,
             ck_secret,
+            tmdb_api_key,
         })
     }
 }

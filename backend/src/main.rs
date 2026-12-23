@@ -1,5 +1,6 @@
 mod audit;
 mod cloud;
+mod tmdb;
 mod auth;
 mod config;
 mod error;
