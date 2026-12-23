@@ -95,16 +95,20 @@ docker run -d --name user-panel -p 3000:3000 \
 仓库根目录自带 `docker-compose.yml`（应用 + PostgreSQL 16，数据库与 STRM 媒体库都用命名卷持久化）：
 
 ```bash
-cp .env.example .env          # 按需修改：POSTGRES_PASSWORD、ADMIN_PASSWORD、CK_ENCRYPTION_KEY、APP_BASE_URL 等
-docker compose up -d --build  # 首次会构建镜像（编译 Rust 后端 + Trunk 前端），需要几分钟
-docker compose logs -f app    # 查看启动日志（自动建表、初始化管理员）
+# 方式 A：一键脚本（推荐；首次运行会自动 cp .env.example .env，无需手动复制）
+bash scripts/docker-up.sh          # Windows PowerShell: .\scripts\docker-up.ps1
+
+# 方式 B：手动（不建 .env 也能起，全部走安全默认值；上面脚本等价于下面几步）
+cp .env.example .env               # 可跳过；需要自定义（数据库密码 / 域名 / 第三方 key）时再创建并修改
+docker compose up -d --build       # 首次会构建镜像（编译 Rust 后端 + Trunk 前端），需要几分钟
+docker compose logs app | grep 随机密码   # 取初始管理员（admin）随机密码；设置过 ADMIN_PASSWORD 则用该密码
 ```
 
-打开 <http://localhost:3000>（默认管理员 `admin` / `.env` 中的 `ADMIN_PASSWORD`）。
+打开 <http://localhost:3000>，用 `admin` 与上面的初始密码登录（登录后请立即到「个人中心」修改）。
 
 要点：
 - **`.env` 同时被 Compose 用于变量替换**：`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`、`APP_PORT`、以及面板的全部环境变量（`ADMIN_*`、`CK_ENCRYPTION_KEY`、`TMDB_API_KEY`、`ALIPAY_*`、`EPAY_*` 等）；`DATABASE_URL` 由 Compose 固定拼成 `postgres://…@db:5432/…`，无需手改。
-- **`APP_ENV=production`**（未设置时的默认值；`.env.example` 中为 `development`）时禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`（会启动失败），并默认开启 `COOKIE_SECURE`；正式 HTTPS 部署请把 `APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。`CK_ENCRYPTION_KEY` 留空也可用（自动生成密钥文件，见下方「先部署、后填 key」）。
+- **`APP_ENV=production`**（未设置时的默认值；`.env.example` 也已改为 `production`，安全默认）时禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`（会启动失败），并默认开启 `COOKIE_SECURE`；正式 HTTPS 部署请把 `APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。`CK_ENCRYPTION_KEY` 留空也可用（自动生成密钥文件，见下方「先部署、后填 key」）。
 - **STRM 媒体库**：默认保存在命名卷 `strm_library`（容器内 `/app/strm_library`）；要让 Emby / Jellyfin 扫描宿主机目录，把 `docker-compose.yml` 中 `app.volumes` 的 `strm_library:/app/strm_library` 换成 `./strm_library:/app/strm_library`（宿主机目录需对容器内 uid 10001 可写，例如 `sudo chown -R 10001:10001 ./strm_library`）。
 - **数据持久化与升级**：数据库在 `pgdata` 卷，`docker compose down` 不会删除；升级时重新 `docker compose up -d --build` 会自动执行新迁移。只有加 `-v` 的 `docker compose down -v` 才会清空数据。
 - **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS（代理记得透传 `X-Forwarded-For`，登录限流按该头统计）。

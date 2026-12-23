@@ -1,9 +1,11 @@
 # 用户管理面板 Docker Compose 部署（PostgreSQL + 面板应用）
 #
-# 快速开始：
-#   cp .env.example .env        # 按需修改 POSTGRES_PASSWORD / ADMIN_PASSWORD / CK_ENCRYPTION_KEY 等
+# 快速开始（无需提前准备 .env，直接启动）：
 #   docker compose up -d --build
-#   浏览器打开 http://localhost:3000 （默认管理员 admin / .env 中的 ADMIN_PASSWORD）
+#   docker compose logs app | grep 随机密码   # 首次启动会打印初始管理员 admin 的随机密码
+#   打开 http://localhost:3000
+# 一键脚本（等价于自动 cp .env.example .env 再启动）：bash scripts/docker-up.sh 或 .\scripts\docker-up.ps1
+# 需要自定义（域名 / 第三方 key / 数据库密码）时：cp .env.example .env → 修改 → docker compose up -d
 #
 # 说明：
 # - 面板应用在容器内固定监听 3000，映射到宿主机 ${APP_PORT:-3000}
