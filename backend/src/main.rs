@@ -91,6 +91,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         port = config.port,
         frontend_dist = %config.frontend_dist,
         database = %config::mask_database_url(&config.database_url),
+        db_source = %config.db_source,
         "starting user-panel backend"
     );
 
@@ -152,7 +153,15 @@ async fn connect_pool(config: &Config) -> Result<sqlx::PgPool, Box<dyn std::erro
         Ok(pool) => Ok(pool),
         Err(err) if is_missing_database(&err) => {
             let db_name = opts.get_database().unwrap_or("user_panel").to_string();
-            tracing::warn!("数据库 '{db_name}' 不存在，尝试自动创建…");
+            if !config::can_auto_create_database(&db_name) {
+                return Err(format!(
+                    "数据库 '{db_name}' 不存在，且该名称属于保留库名，不会自动创建（也不会改动服务器上任何已有数据库）；请手动创建该库，或在「数据库管理 → 连接设置」/ 环境变量中改用其他库名"
+                )
+                .into());
+            }
+            tracing::warn!(
+                "数据库 '{db_name}' 不存在，将仅新建该库并执行面板自身迁移（不会修改或删除服务器上任何已有数据库）…"
+            );
             create_database(&opts, &db_name).await?;
             let pool = PgPoolOptions::new()
                 .max_connections(10)

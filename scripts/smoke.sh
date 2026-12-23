@@ -780,6 +780,44 @@ post_json "$ADMIN_JAR" POST /api/db/maintenance '{"action":"analyze_all"}' >/dev
 post_json "$ADMIN_JAR" POST /api/db/sessions/999999/terminate '{}' >/dev/null
 rm -rf "$TMP_BAK"
 
+# 14i. 自定义 PostgreSQL 对接（连接设置）：测试连接只探测不建库不改数据；保存/清除只写配置文件（重启生效）
+code=$(status_code "$ALICE_JAR" GET /api/db/connection)
+expect_eq "$code" "403" "regular user cannot read connection settings"
+code=$(status_code "$ALICE_JAR" POST /api/db/connection/save '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"postgres"}')
+expect_eq "$code" "403" "regular user cannot save connection settings"
+conn=$(api "$ADMIN_JAR" GET /api/db/connection)
+expect_eq "$(echo "$conn" | jq -r '.database')" "user_panel" "connection info shows current database"
+expect_eq "$(echo "$conn" | jq -r '.host | length > 0')" "true" "connection info shows host"
+expect_eq "$(echo "$conn" | jq -r '.source | length > 0')" "true" "connection info shows source"
+expect_eq "$(echo "$conn" | jq -r '.config_file | endswith("db_connection.json")')" "true" "connection info shows saved config file path"
+expect_eq "$(echo "$conn" | jq -r '.saved == null')" "true" "no saved custom connection initially"
+expect_eq "$(echo "$conn" | jq -r '.ignore_saved')" "false" "saved config is honoured by default"
+tst=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"postgres"}')
+expect_eq "$(echo "$tst" | jq -r .ok)" "true" "connection test succeeds against current postgres"
+expect_eq "$(echo "$tst" | jq -r .database_exists)" "true" "connection test reports existing database"
+expect_eq "$(echo "$tst" | jq -r '.server_version | length > 0')" "true" "connection test reports server version"
+tst_bad=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"definitely-wrong"}')
+expect_eq "$(echo "$tst_bad" | jq -r .ok)" "false" "connection test reports auth failure"
+tst_missing=$(post_json "$ADMIN_JAR" POST /api/db/connection/test '{"host":"127.0.0.1","port":5432,"database":"up_probe_never_created","user":"postgres","password":"postgres"}')
+expect_eq "$(echo "$tst_missing" | jq -r .ok)" "true" "connection test reaches server when database missing"
+expect_eq "$(echo "$tst_missing" | jq -r .database_exists)" "false" "connection test detects missing database"
+expect_eq "$(echo "$tst_missing" | jq -r .can_create_database)" "true" "connection test reports database can be created"
+probe_absent=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"SELECT count(*) AS n FROM pg_database WHERE datname = '\''up_probe_never_created'\''"}')
+expect_eq "$(echo "$probe_absent" | jq -r '.rows[0].n')" "0" "connection test never creates database"
+code=$(status_code "$ADMIN_JAR" POST /api/db/connection/save '{"host":"","port":5432,"database":"x","user":"postgres","password":""}')
+expect_eq "$code" "400" "invalid custom connection rejected"
+saved=$(post_json "$ADMIN_JAR" POST /api/db/connection/save '{"host":"127.0.0.1","port":5432,"database":"user_panel","user":"postgres","password":"postgres"}')
+expect_eq "$(echo "$saved" | jq -r .ok)" "true" "admin saves custom postgres connection"
+conn2=$(api "$ADMIN_JAR" GET /api/db/connection)
+expect_eq "$(echo "$conn2" | jq -r .saved.host)" "127.0.0.1" "saved connection host persisted"
+expect_eq "$(echo "$conn2" | jq -r .saved.has_password)" "true" "saved connection records password flag without echoing it"
+expect_eq "$(echo "$conn2" | jq -r '.database')" "user_panel" "saving does not switch live connection"
+cleared=$(post_json "$ADMIN_JAR" POST /api/db/connection/clear '{}')
+expect_eq "$(echo "$cleared" | jq -r .ok)" "true" "admin clears saved custom connection"
+expect_eq "$(echo "$cleared" | jq -r .removed)" "true" "saved custom connection file removed"
+conn3=$(api "$ADMIN_JAR" GET /api/db/connection)
+expect_eq "$(echo "$conn3" | jq -r '.saved == null')" "true" "saved custom connection cleared"
+
 # 15. 审计日志
 audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
@@ -807,7 +845,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2_items=$(for p in 1 2 3 4 5; do api "$ADMIN2_JAR" GET "/api/audit?page=$p&limit=100" | jq -c '.items[]'; done)
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete db.query db.query_failed db.maintenance db.session_terminate db.export db.backup db.restore db.restore_failed; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete db.query db.query_failed db.maintenance db.session_terminate db.export db.backup db.restore db.restore_failed db.connection_test db.connection_save db.connection_clear; do
   echo "$audit2_items" | jq -e --arg a "$action" 'select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done

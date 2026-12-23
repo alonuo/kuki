@@ -1,10 +1,17 @@
 use std::env;
+use serde::{Deserialize, Serialize};
 
 use crate::{cloud, mail};
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
+    /// 数据库连接来源：saved（面板保存的自定义配置）/ env（DATABASE_URL）/ pg_env（PG* 环境变量）/ default（默认本机 PostgreSQL）
+    pub db_source: String,
+    /// 面板保存的自定义 PostgreSQL 连接配置文件路径（默认 DATA_DIR/db_connection.json）
+    pub db_config_file: String,
+    /// 是否忽略面板保存的自定义连接配置（IGNORE_SAVED_DB=1）
+    pub db_ignore_saved: bool,
     pub port: u16,
     pub app_env: String,
     pub cookie_secure: bool,
@@ -123,9 +130,185 @@ pub fn mask_database_url(url: &str) -> String {
     format!("{scheme}://{masked_user}{hostpart}")
 }
 
+/// 面板保存的自定义 PostgreSQL 连接配置（写入 `{DATA_DIR}/db_connection.json`，权限 0600）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedDbConfig {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl SavedDbConfig {
+    /// 是否设置了密码（接口只返回该布尔值，不回显密码）。
+    pub fn has_password(&self) -> bool {
+        !self.password.is_empty()
+    }
+}
+
+pub fn saved_db_config_path(data_dir: &str) -> String {
+    format!("{}/db_connection.json", data_dir.trim_end_matches('/'))
+}
+
+/// 校验自定义连接参数（只做格式校验，不访问网络）。
+pub fn validate_saved_db_config(cfg: &SavedDbConfig) -> Result<(), String> {
+    let host = cfg.host.trim();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("主机地址不能为空且不能包含空白或控制字符".to_string());
+    }
+    if cfg.port == 0 {
+        return Err("端口必须在 1-65535 之间".to_string());
+    }
+    let user = cfg.user.trim();
+    if user.is_empty() || user.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("用户名不能为空且不能包含空白或控制字符".to_string());
+    }
+    let db = cfg.database.trim();
+    if db.is_empty() || db.len() > 63 || db.chars().any(|c| c.is_control()) {
+        return Err("数据库名不能为空、最长 63 个字符且不能包含控制字符".to_string());
+    }
+    Ok(())
+}
+
+/// 只有「非保留、合法标识符」的库名才允许自动创建（绝不尝试创建 postgres / template* 等系统库）。
+pub fn can_auto_create_database(name: &str) -> bool {
+    let n = name.trim();
+    if n.is_empty() || n.len() > 63 {
+        return false;
+    }
+    if n.eq_ignore_ascii_case("postgres")
+        || n.eq_ignore_ascii_case("template0")
+        || n.eq_ignore_ascii_case("template1")
+    {
+        return false;
+    }
+    n.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// 按字段拼装 PostgreSQL 连接串（对用户名/密码/库名做百分号编码，IPv6 主机自动加方括号）。
+pub fn build_database_url(
+    host: &str,
+    port: u16,
+    user: &str,
+    password: &str,
+    database: &str,
+) -> String {
+    let user_enc = percent_encode(user);
+    let auth = if password.is_empty() {
+        user_enc
+    } else {
+        format!("{user_enc}:{}", percent_encode(password))
+    };
+    let host_part = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    format!(
+        "postgres://{auth}@{host_part}:{port}/{}",
+        percent_encode(database)
+    )
+}
+
+/// 读取面板保存的自定义连接配置；不存在、解析失败或字段非法时返回 None。
+pub fn load_saved_db_config(path: &str) -> Option<SavedDbConfig> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let cfg: SavedDbConfig = serde_json::from_str(&text).ok()?;
+    if validate_saved_db_config(&cfg).is_err() {
+        return None;
+    }
+    Some(cfg)
+}
+
+/// 保存自定义连接配置（自动创建目录，Unix 下权限 0600）。
+pub fn save_db_config(path: &str, cfg: &SavedDbConfig) -> Result<(), String> {
+    validate_saved_db_config(cfg)?;
+    let p = std::path::Path::new(path);
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+        }
+    }
+    let body = serde_json::to_string_pretty(cfg).map_err(|e| format!("序列化配置失败：{e}"))?;
+    std::fs::write(p, format!("{body}\n")).map_err(|e| format!("写入配置失败：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// 删除面板保存的自定义连接配置；返回是否确实删除了文件。
+pub fn clear_saved_db_config(path: &str) -> Result<bool, String> {
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return Ok(false);
+    }
+    std::fs::remove_file(p).map_err(|e| format!("删除配置失败：{e}"))?;
+    Ok(true)
+}
+
+/// 决定最终数据库连接串与来源：
+/// 面板保存的配置（可用 IGNORE_SAVED_DB=1 忽略）> DATABASE_URL > PG* 环境变量 > 默认本机 PostgreSQL。
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_database_source(
+    saved_path: String,
+    ignore_saved: bool,
+    explicit: Option<String>,
+    pg_host: Option<String>,
+    pg_port: Option<String>,
+    pg_user: Option<String>,
+    pg_password: Option<String>,
+    pg_database: Option<String>,
+) -> Result<(String, String), String> {
+    if !ignore_saved {
+        if let Some(saved) = load_saved_db_config(&saved_path) {
+            return Ok((
+                build_database_url(
+                    &saved.host,
+                    saved.port,
+                    &saved.user,
+                    &saved.password,
+                    &saved.database,
+                ),
+                "saved".to_string(),
+            ));
+        }
+    }
+    if let Some(url) = explicit {
+        return Ok((url, "env".to_string()));
+    }
+    let any_pg = pg_host.is_some()
+        || pg_port.is_some()
+        || pg_user.is_some()
+        || pg_password.is_some()
+        || pg_database.is_some();
+    let url = resolve_database_url(None, pg_host, pg_port, pg_user, pg_password, pg_database)?;
+    Ok((
+        url,
+        if any_pg {
+            "pg_env".to_string()
+        } else {
+            "default".to_string()
+        },
+    ))
+}
 impl Config {
     pub fn from_env() -> Result<Self, String> {
-        let database_url = resolve_database_url(
+        let data_dir = env::var("DATA_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "./data".to_string());
+        let db_config_file = saved_db_config_path(&data_dir);
+        let db_ignore_saved = env_bool("IGNORE_SAVED_DB").unwrap_or(false);
+        let (database_url, db_source) = resolve_database_source(
+            db_config_file.clone(),
+            db_ignore_saved,
             env_non_empty("DATABASE_URL"),
             env_non_empty("PGHOST"),
             env_non_empty("PGPORT"),
@@ -165,11 +348,6 @@ impl Config {
             );
         }
 
-        let data_dir = env::var("DATA_DIR")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "./data".to_string());
         let ck_secret = match env::var("CK_ENCRYPTION_KEY") {
             Ok(value) if !value.trim().is_empty() => value,
             _ => {
@@ -308,6 +486,9 @@ impl Config {
 
         Ok(Self {
             database_url,
+            db_source,
+            db_config_file,
+            db_ignore_saved,
             port,
             app_env,
             cookie_secure,
@@ -417,6 +598,8 @@ mod tests {
         assert_eq!(load_or_create_secret_file(&path).unwrap(), "my-explicit-key");
         let _ = std::fs::remove_dir_all(&dir);
 
+    }
+
     #[test]
     fn database_url_resolution_and_masking() {
         // 显式 DATABASE_URL 优先
@@ -467,5 +650,104 @@ mod tests {
             "postgres://postgres@127.0.0.1:5432/user_panel"
         );
     }
+
+    #[test]
+    fn saved_db_config_roundtrip_and_priority() {
+        let dir = std::env::temp_dir().join(format!("up_cfg_db_{}", rand::random::<u32>()));
+        let path = saved_db_config_path(&dir.to_string_lossy());
+        // 无保存配置：优先 DATABASE_URL
+        let (url, src) = resolve_database_source(
+            path.clone(),
+            false,
+            Some("postgres://u:p@envhost:5432/envdb".to_string()),
+            Some("pghost".to_string()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(url, "postgres://u:p@envhost:5432/envdb");
+        assert_eq!(src, "env");
+        // 无 DATABASE_URL：按 PG* 自动拼装
+        let (url2, src2) = resolve_database_source(
+            path.clone(),
+            false,
+            None,
+            Some("127.0.0.1".to_string()),
+            Some("5432".to_string()),
+            Some("postgres".to_string()),
+            Some("pw".to_string()),
+            Some("panel".to_string()),
+        )
+        .unwrap();
+        assert_eq!(url2, "postgres://postgres:pw@127.0.0.1:5432/panel");
+        assert_eq!(src2, "pg_env");
+        // 两者都没有：默认本机
+        let (url3, src3) =
+            resolve_database_source(path.clone(), false, None, None, None, None, None, None)
+                .unwrap();
+        assert_eq!(url3, "postgres://postgres@127.0.0.1:5432/user_panel");
+        assert_eq!(src3, "default");
+
+        // 保存自定义连接 → 重启后优先使用保存的配置
+        let cfg = SavedDbConfig {
+            host: "db.internal".to_string(),
+            port: 5433,
+            database: "panel_db".to_string(),
+            user: "panel".to_string(),
+            password: "s3cret".to_string(),
+        };
+        save_db_config(&path, &cfg).expect("save db config");
+        assert!(cfg.has_password());
+        let loaded = load_saved_db_config(&path).expect("load saved config");
+        assert_eq!(loaded, cfg);
+        let (url4, src4) = resolve_database_source(
+            path.clone(),
+            false,
+            Some("postgres://u:p@envhost:5432/envdb".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(url4, "postgres://panel:s3cret@db.internal:5433/panel_db");
+        assert_eq!(src4, "saved");
+        // IGNORE_SAVED_DB=1 时忽略保存的配置
+        let (url5, src5) = resolve_database_source(
+            path.clone(),
+            true,
+            Some("postgres://u:p@envhost:5432/envdb".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(url5, "postgres://u:p@envhost:5432/envdb");
+        assert_eq!(src5, "env");
+        // 清除配置
+        assert!(clear_saved_db_config(&path).unwrap());
+        assert!(!clear_saved_db_config(&path).unwrap());
+        assert!(load_saved_db_config(&path).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        // 非法配置与保留库名
+        let bad = SavedDbConfig {
+            host: " ".to_string(),
+            port: 5432,
+            database: "user_panel".to_string(),
+            user: "postgres".to_string(),
+            password: String::new(),
+        };
+        assert!(validate_saved_db_config(&bad).is_err());
+        assert!(can_auto_create_database("user_panel"));
+        assert!(can_auto_create_database("panel_db-1"));
+        assert!(!can_auto_create_database("postgres"));
+        assert!(!can_auto_create_database("template1"));
+        assert!(!can_auto_create_database("bad name"));
+        assert!(!can_auto_create_database(""));
     }
 }

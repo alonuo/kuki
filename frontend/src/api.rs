@@ -697,3 +697,23 @@ pub async fn db_restore(content: &str, format: &str) -> Result<DbRestoreOutcomeD
     )
     .await
 }
+
+pub async fn db_connection() -> Result<DbConnectionDto, String> {
+    get_json("/api/db/connection").await
+}
+
+pub async fn db_connection_test(body: &serde_json::Value) -> Result<DbConnTestDto, String> {
+    send_json(Request::post("/api/db/connection/test"), body).await
+}
+
+pub async fn db_connection_save(body: &serde_json::Value) -> Result<DbSimpleResult, String> {
+    send_json(Request::post("/api/db/connection/save"), body).await
+}
+
+pub async fn db_connection_clear() -> Result<DbSimpleResult, String> {
+    send_json(
+        Request::post("/api/db/connection/clear"),
+        &serde_json::json!({}),
+    )
+    .await
+}

@@ -109,6 +109,7 @@ pub fn DbAdminPage() -> impl IntoView {
                     <button type="button" class=move || tab_class("tables") on:click=move |_| set_tab.set("tables".to_string())>"数据表"</button>
                     <button type="button" class=move || tab_class("sql") on:click=move |_| set_tab.set("sql".to_string())>"SQL 查询"</button>
                     <button type="button" class=move || tab_class("backup") on:click=move |_| set_tab.set("backup".to_string())>"备份与恢复"</button>
+                    <button type="button" class=move || tab_class("conn") on:click=move |_| set_tab.set("conn".to_string())>"连接设置"</button>
                 </div>
             </header>
 
@@ -116,6 +117,7 @@ pub fn DbAdminPage() -> impl IntoView {
             {move || (tab.get() == "tables").then(|| view! { <DbTablesTab/> })}
             {move || (tab.get() == "sql").then(|| view! { <DbSqlTab/> })}
             {move || (tab.get() == "backup").then(|| view! { <DbBackupTab/> })}
+            {move || (tab.get() == "conn").then(|| view! { <DbConnectionTab/> })}
         </div>
     }
 }
@@ -996,6 +998,205 @@ fn DbBackupTab() -> impl IntoView {
                     <div class="kv"><span>"说明"</span><div>{o.message}</div></div>
                 </div>
             })}
+        </div>
+    }
+}
+
+// ============================ 页签五：连接设置（自定义 PostgreSQL 对接） ============================
+
+fn source_label(src: &str) -> &'static str {
+    match src {
+        "saved" => "面板保存的自定义配置（DATA_DIR/db_connection.json，重启后生效）",
+        "env" => "环境变量 DATABASE_URL",
+        "pg_env" => "PG* 环境变量（PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE）",
+        "default" => "默认本机 PostgreSQL（127.0.0.1:5432 / 用户 postgres / 库 user_panel）",
+        _ => "未知来源",
+    }
+}
+
+#[component]
+fn DbConnectionTab() -> impl IntoView {
+    let (info, set_info) = create_signal::<Option<DbConnectionDto>>(None);
+    let (err, set_err) = create_signal(String::new());
+    let (msg, set_msg) = create_signal(String::new());
+    let (busy, set_busy) = create_signal(false);
+    let (test_result, set_test_result) = create_signal::<Option<DbConnTestDto>>(None);
+    let (f_host, set_f_host) = create_signal(String::new());
+    let (f_port, set_f_port) = create_signal("5432".to_string());
+    let (f_database, set_f_database) = create_signal("user_panel".to_string());
+    let (f_user, set_f_user) = create_signal("postgres".to_string());
+    let (f_password, set_f_password) = create_signal(String::new());
+
+    let reload = move || {
+        set_err.set(String::new());
+        spawn_local(async move {
+            match api::db_connection().await {
+                Ok(c) => {
+                    if f_host.get_untracked().is_empty() {
+                        if let Some(saved) = &c.saved {
+                            set_f_host.set(saved.host.clone());
+                            set_f_port.set(saved.port.to_string());
+                            set_f_database.set(saved.database.clone());
+                            set_f_user.set(saved.user.clone());
+                        } else {
+                            set_f_host.set(c.host.clone());
+                            set_f_port.set(c.port.to_string());
+                            set_f_database.set(c.database.clone());
+                            set_f_user.set(c.user.clone());
+                        }
+                    }
+                    set_info.set(Some(c));
+                }
+                Err(e) => set_err.set(e),
+            }
+        });
+    };
+    reload();
+
+    let payload = move || -> serde_json::Value {
+        let port = f_port.get_untracked().parse::<u16>().unwrap_or(0);
+        serde_json::json!({
+            "host": f_host.get_untracked(),
+            "port": port,
+            "database": f_database.get_untracked(),
+            "user": f_user.get_untracked(),
+            "password": f_password.get_untracked(),
+        })
+    };
+
+    let do_test = move || {
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        set_test_result.set(None);
+        set_busy.set(true);
+        let body = payload();
+        spawn_local(async move {
+            match api::db_connection_test(&body).await {
+                Ok(r) => set_test_result.set(Some(r)),
+                Err(e) => set_err.set(e),
+            }
+            set_busy.set(false);
+        });
+    };
+
+    let do_save = move || {
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        set_busy.set(true);
+        let body = payload();
+        spawn_local(async move {
+            match api::db_connection_save(&body).await {
+                Ok(r) => set_msg.set(r.message),
+                Err(e) => set_err.set(e),
+            }
+            set_busy.set(false);
+        });
+    };
+
+    let do_clear = move || {
+        set_err.set(String::new());
+        set_msg.set(String::new());
+        set_test_result.set(None);
+        set_busy.set(true);
+        spawn_local(async move {
+            match api::db_connection_clear().await {
+                Ok(r) => {
+                    set_msg.set(r.message);
+                    set_busy.set(false);
+                    reload();
+                }
+                Err(e) => {
+                    set_err.set(e);
+                    set_busy.set(false);
+                }
+            }
+        });
+    };
+
+    view! {
+        <div class="stack">
+            {move || if err.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-error">{move || err.get()}</div> }.into_view() }}
+            {move || if msg.get().is_empty() { ().into_view() } else { view! { <div class="alert alert-success">{move || msg.get()}</div> }.into_view() }}
+
+            <div class="panel">
+                <h3>"当前数据库连接"</h3>
+                {move || info.get().map(|c| {
+                    let source = source_label(&c.source);
+                    let target = format!("{}:{}/{}", c.host, c.port, c.database);
+                    let user = c.user.clone();
+                    let config_file = c.config_file.clone();
+                    let ignore_saved = if c.ignore_saved { "是（IGNORE_SAVED_DB=1）".to_string() } else { "否".to_string() };
+                    let saved_text = match &c.saved {
+                        Some(s) => format!(
+                            "{}:{} / 库 {} / 用户 {} / {}",
+                            s.host, s.port, s.database, s.user,
+                            if s.has_password { "已设置密码" } else { "无密码" }
+                        ),
+                        None => "无".to_string(),
+                    };
+                    let auto_create = if c.can_auto_create_database {
+                        "允许（仅在目标库缺失时新建该库，不会改动任何已有数据库）".to_string()
+                    } else {
+                        "不允许（目标库名属于保留名，需手动创建）".to_string()
+                    };
+                    let note = c.note.clone();
+                    view! {
+                        <div class="kv"><span>"连接来源"</span><div>{source}</div></div>
+                        <div class="kv"><span>"当前目标"</span><div class="mono">{target}</div></div>
+                        <div class="kv"><span>"用户"</span><div class="mono">{user}</div></div>
+                        <div class="kv"><span>"自动建库"</span><div>{auto_create}</div></div>
+                        <div class="kv"><span>"已保存的自定义连接"</span><div>{saved_text}</div></div>
+                        <div class="kv"><span>"配置文件路径"</span><div class="mono">{config_file}</div></div>
+                        <div class="kv"><span>"忽略已保存配置"</span><div>{ignore_saved}</div></div>
+                        <p class="muted small">{note}</p>
+                    }
+                })}
+            </div>
+
+            <div class="panel">
+                <h3>"自定义对接 PostgreSQL（预留）"</h3>
+                <p class="muted small">"可填写任意可达的 PostgreSQL：本机已有实例、宿主机上以 Docker 容器运行的 psql/postgres，或远程数据库。「测试连接」只做只读探测，不会创建或修改任何数据库与数据；「保存」只写入面板配置目录下的 db_connection.json（权限 0600），重启面板后生效。面板只会使用目标库（缺失时仅新建这一个库）并维护自己的表，绝不会影响服务器上其它已有数据库。若重启后无法连接，可删除该配置文件，或在环境变量设置 IGNORE_SAVED_DB=1 忽略它。"</p>
+                <div class="grid-2">
+                    <label class="field">
+                        <span>"主机（容器内视角，宿主机 Docker 网关为 host.docker.internal）"</span>
+                        <input type="text" placeholder="host.docker.internal / 127.0.0.1 / 远程 IP" prop:value=move || f_host.get() on:input=move |ev| set_f_host.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
+                        <span>"端口"</span>
+                        <input type="number" min="1" max="65535" prop:value=move || f_port.get() on:input=move |ev| set_f_port.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
+                        <span>"数据库名（仅使用/新建该库）"</span>
+                        <input type="text" placeholder="user_panel" prop:value=move || f_database.get() on:input=move |ev| set_f_database.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
+                        <span>"用户名"</span>
+                        <input type="text" placeholder="postgres" prop:value=move || f_user.get() on:input=move |ev| set_f_user.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
+                        <span>"密码（仅保存到本地配置文件，接口不回显）"</span>
+                        <input type="password" placeholder="留空表示无密码" prop:value=move || f_password.get() on:input=move |ev| set_f_password.set(event_target_value(&ev))/>
+                    </label>
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" prop:disabled=move || busy.get() on:click=move |_| do_test()>{move || if busy.get() { "处理中…" } else { "测试连接" }}</button>
+                    <button type="button" class="btn btn-primary" prop:disabled=move || busy.get() on:click=move |_| do_save()>"保存自定义连接（重启后生效）"</button>
+                    <button type="button" class="btn btn-ghost" prop:disabled=move || busy.get() on:click=move |_| do_clear()>"清除自定义连接"</button>
+                </div>
+                {move || test_result.get().map(|r| {
+                    let cls = if r.ok { "alert alert-success" } else { "alert alert-error" };
+                    let detail = if r.ok && !r.server_version.is_empty() {
+                        format!("{}（服务器版本 {}）", r.message, r.server_version)
+                    } else {
+                        r.message.clone()
+                    };
+                    view! {
+                        <div class=cls>
+                            <div>{detail}</div>
+                        </div>
+                    }
+                })}
+            </div>
         </div>
     }
 }

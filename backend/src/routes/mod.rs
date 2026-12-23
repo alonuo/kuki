@@ -127,6 +127,10 @@ pub fn api_router() -> Router<AppState> {
             post(db::restore).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
+        .route("/db/connection", get(db::get_connection))
+        .route("/db/connection/test", post(db::test_connection))
+        .route("/db/connection/save", post(db::save_connection))
+        .route("/db/connection/clear", post(db::clear_connection))
         .route(
             "/mounts/{id}",
             put(mounts::update_mount).delete(mounts::delete_mount),

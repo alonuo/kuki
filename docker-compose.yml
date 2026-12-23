@@ -55,6 +55,8 @@ services:
       FRONTEND_DIST: /app/dist
       STRM_ROOT_DIR: /app/strm_library
       DATA_DIR: /app/data
+      # 1 = 忽略面板「连接设置」保存的自定义连接配置（DATA_DIR/db_connection.json），回到环境变量 / 内置库
+      IGNORE_SAVED_DB: ${IGNORE_SAVED_DB:-0}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}

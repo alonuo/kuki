@@ -1,12 +1,20 @@
-# 对接宿主机已有 PostgreSQL 的可选覆盖文件（scripts/docker-up.sh / .ps1 自动探测到本机 5432 时启用）：
+# 对接「本机 / 外部已有 PostgreSQL」的可选覆盖文件（scripts/docker-up.sh / .ps1 探测到本机 5432 或
+# 配置了 HOST_PG_* / USE_HOST_PG=1 时自动启用）：
 #   docker compose -f docker-compose.yml -f docker-compose.hostdb.yml up -d
+#
+# 安全边界：面板只使用/按需创建 HOST_PG_DATABASE 指定的那一个库，并维护自己的表；
+#          不会修改、删除或覆盖服务器上任何其它已有数据库。
 # 说明：
 # - db 服务被加上 bundled-db profile，默认不启动，省掉一个数据库容器；app 的 depends_on 变为可选
-# - 面板通过 host.docker.internal 访问宿主机 PostgreSQL；目标库 user_panel 不存在时会在启动时自动创建
-# - 若宿主机 PostgreSQL 的用户名 / 密码 / 端口不同，在 .env 中设置：
-#     HOST_PG_URL=postgres://用户名:密码@host.docker.internal:5432/user_panel
-# - 宿主机 PostgreSQL 需允许来自 Docker 网桥的连接（listen_addresses 包含 docker 网关或 '*'，
-#   并在 pg_hba.conf 放行该网段）；否则请去掉本覆盖文件，使用 Compose 内置 postgres 容器
+# - 宿主机上以 Docker 容器运行的 postgres（如 docker run -p 5432:5432 postgres）同样可以通过
+#   host.docker.internal:5432 对接；面板不会停止、重建或改动该容器及其已有数据
+# - 两种写法（可同时使用，HOST_PG_URL 优先）：
+#     HOST_PG_URL=postgres://用户:密码@主机:端口/库名
+#     HOST_PG_HOST / HOST_PG_PORT / HOST_PG_USER / HOST_PG_PASSWORD / HOST_PG_DATABASE
+# - 宿主机 PostgreSQL 需允许来自 Docker 网桥的连接（listen_addresses 与 pg_hba.conf），
+#   或直接对接宿主机上已把 5432 映射到宿主机的 Docker 版 PostgreSQL
+# - 面板「数据库管理 → 连接设置」保存的自定义连接（DATA_DIR/db_connection.json）优先于这里的环境变量，
+#   可用 IGNORE_SAVED_DB=1 忽略它
 services:
   db:
     profiles: ["bundled-db"]
@@ -18,4 +26,11 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      DATABASE_URL: ${HOST_PG_URL:-postgres://postgres:postgres@host.docker.internal:5432/user_panel}
+      # 留空时后端按下面 PG* 分项（或面板保存的自定义配置）自动拼装连接串
+      DATABASE_URL: ${HOST_PG_URL:-}
+      PGHOST: ${HOST_PG_HOST:-host.docker.internal}
+      PGPORT: ${HOST_PG_PORT:-5432}
+      PGUSER: ${HOST_PG_USER:-postgres}
+      PGPASSWORD: ${HOST_PG_PASSWORD:-postgres}
+      PGDATABASE: ${HOST_PG_DATABASE:-user_panel}
+      IGNORE_SAVED_DB: ${IGNORE_SAVED_DB:-0}

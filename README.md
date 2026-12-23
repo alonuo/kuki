@@ -58,7 +58,7 @@ user-panel/
 脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/user-panel:latest`**（每次 main 分支 CI 自动构建发布，省去几分钟的 Rust 编译）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 打印初始密码。
 
 - 覆盖镜像地址：`USER_PANEL_IMAGE=...`；不想拉镜像、直接本地构建：`USER_PANEL_SKIP_PULL=1 bash scripts/docker-up.sh`。
-- **已有 PostgreSQL？自动对接**：脚本检测到本机 `127.0.0.1:5432` 可连（或 `.env` 设置了 `HOST_PG_URL`）时会自动改用宿主机数据库（不再启动 `db` 容器）；面板启动时若库不存在会自动创建，无需手动建库。宿主机 PG 需允许来自 Docker 网桥的连接；认证信息不同就在 `.env` 写 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/user_panel`；想强制用内置库设 `USE_HOST_PG=0`。
+- **已有 PostgreSQL？自动对接（不影响已有数据库）**：脚本检测到本机 `127.0.0.1:5432` 可连（含宿主机上以 Docker 容器运行的 postgres / psql 容器）或配置了 `HOST_PG_*` / `USE_HOST_PG=1` 时，会自动改用宿主机数据库（不再启动 `db` 容器，也**不会停止、重建或改动已有容器**）；面板只使用目标库（默认 `user_panel`，缺失时仅新建该库本身并维护自己的表），**不会修改或删除服务器上任何其它已有数据库**。凭据/地址不同时在 `.env` 配置 `HOST_PG_URL` 或 `HOST_PG_HOST` / `HOST_PG_PORT` / `HOST_PG_USER` / `HOST_PG_PASSWORD` / `HOST_PG_DATABASE`；想强制用内置库设 `USE_HOST_PG=0`。部署后可在面板「数据库管理 → 连接设置」查看当前连接并预留自定义对接（重启生效）。
 - **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行 `docker compose exec app user-panel-backend backup /app/data/backup.json` 与 `restore /app/data/backup.json`（也接受 `.sql`）。
 - **首次发布后请到 GitHub 仓库的 Packages 页面把 `user-panel` 包设为 Public**（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）。
 - 预构建镜像目前只发布 `linux/amd64`；ARM 服务器（树莓派等）请用 `USER_PANEL_SKIP_PULL=1` 本地构建。
@@ -381,3 +381,18 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
   - Docker Compose：`scripts/docker-up.sh` / `.ps1` 会探测 `127.0.0.1:5432` 是否可连（或读取 `.env` 的 `HOST_PG_URL` / `USE_HOST_PG`）：检测到已有 PostgreSQL 就自动加载 `docker-compose.hostdb.yml`（面板通过 `host.docker.internal` 连宿主机库、不再启动 `db` 容器、缺库自动创建）；未检测到则使用内置 postgres 容器。宿主机 PostgreSQL 需允许 Docker 网桥连接（`listen_addresses` 与 `pg_hba.conf`）；用户名/密码不同时在 `.env` 设置 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/user_panel`，`USE_HOST_PG=0` 可强制使用内置容器。
   - 迁移数据到新机器：旧机「下载完整备份」或 `backup` 命令 → 新机启动面板（自动建库 + 迁移）→ 面板「上传并恢复」或 `restore` 命令 → 完成（用户、角色、资源、网盘 CK 密文、STRM 任务、支付订单等全部数据都会恢复）。
 - **审计**：`db.backup`（导出整库）、`db.restore`（恢复成功，含格式与表/行数）、`db.restore_failed`（恢复失败原因）都会写入审计日志；注意恢复 JSON 备份会把 `audit_logs` 表也一起带回备份时刻的状态。
+
+### 自定义对接 PostgreSQL（部署文件 + 面板，均不影响已有数据库）
+
+- **安全边界（重点）**：
+  - 自动探测与自动对接**只读取连接信息**，不会停止/重建宿主机上的 PostgreSQL 服务或 Docker 容器，也不会修改或删除服务器上任何已有数据库；
+  - 只有目标库（默认 `user_panel`，可用 `HOST_PG_DATABASE` / 连接串 / 面板自定义）不存在时，才会连接维护库 `postgres` / `template1` 执行一次 `CREATE DATABASE "目标库"`；`postgres` / `template0` / `template1` 等保留库名被显式拒绝（`can_auto_create_database`），不会尝试创建或写入系统库；
+  - 面板数据库管理的「测试连接」是纯只读探测（`SELECT current_setting(...)`），目标库缺失时也不会创建它（冒烟测试会验证探测后 `pg_database` 中仍不存在该库）；
+  - 面板连接到的数据库里只运行面板自己的迁移与业务表；不会对其它库或其它 schema 的表做任何操作。
+- **宿主机是 Docker 版 psql / postgres 容器时**：只要该容器把 5432 映射到宿主机（`docker run -p 5432:5432 postgres` 或 Compose 端口映射），一键脚本会探测到 `127.0.0.1:5432`（并列出检测到的 PostgreSQL 容器供确认），面板容器通过 `host.docker.internal:5432`（Linux 用 `extra_hosts: host-gateway`）对接该数据库；不会操作/重启该容器。若该容器未映射端口，请把 `HOST_PG_HOST` 设为可访问的地址（或让两个 Compose 项目共享网络后填容器名）并使用其真实用户名/密码/库名。
+- **部署文件（`.env` / Compose）**：
+  - 分项：`HOST_PG_HOST`、`HOST_PG_PORT`、`HOST_PG_USER`、`HOST_PG_PASSWORD`、`HOST_PG_DATABASE`（任一非空即启用宿主机/外部库模式；`docker-compose.hostdb.yml` 会把这些转成后端识别的 `PG*` 与空 `DATABASE_URL`）；
+  - 完整连接串：`HOST_PG_URL=postgres://用户:密码@主机:端口/库名`（优先于分项）；
+  - 开关：`USE_HOST_PG=0` 强制内置 postgres 容器；`USE_HOST_PG=1` 强制对接宿主机/外部库；`auto`（默认）探测 `127.0.0.1:5432`；`IGNORE_SAVED_DB=1` 忽略面板保存的自定义连接。
+- **面板「数据库管理 → 连接设置」**：显示当前连接来源（`saved` 面板保存 > `env` `DATABASE_URL` > `pg_env` `PG*` > `default` 默认本机）、目标主机/库/用户、配置文件路径、是否允许自动建库；提供主机 / 端口 / 数据库 / 用户名 / 密码表单与「测试连接」「保存自定义连接（重启后生效）」「清除自定义连接」。保存只写 `{DATA_DIR}/db_connection.json`（Unix 权限 0600；密码只落盘、不回显，接口仅返回 `has_password`），**不会热切换正在使用的连接**，重启面板后生效；重启后若配置不可用，删除该文件或设置 `IGNORE_SAVED_DB=1` 即可恢复。命令行 `user-panel-backend backup/restore` 也遵循相同的连接来源顺序。
+- **相关接口**：`GET /api/db/connection`、`POST /api/db/connection/test`、`POST /api/db/connection/save`、`POST /api/db/connection/clear`（均需 `db:manage`；测试与保存/清除都会写审计日志）。

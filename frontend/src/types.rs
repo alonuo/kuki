@@ -411,3 +411,44 @@ pub struct DbRestoreOutcomeDto {
     pub rows: usize,
     pub message: String,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbSavedConnDto {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    pub has_password: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbConnectionDto {
+    pub source: String,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    pub config_file: String,
+    pub ignore_saved: bool,
+    pub saved: Option<DbSavedConnDto>,
+    pub can_auto_create_database: bool,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbConnTestDto {
+    pub ok: bool,
+    pub database_exists: bool,
+    pub can_create_database: bool,
+    pub server_version: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbSimpleResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub message: String,
+}
