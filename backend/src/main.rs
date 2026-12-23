@@ -13,6 +13,7 @@ mod routes;
 mod strm;
 mod strm_rules;
 mod pay;
+mod db_admin;
 
 use std::sync::Arc;
 

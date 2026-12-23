@@ -5,7 +5,7 @@
 - **后端**：`axum 0.8` + `sqlx 0.8`（PostgreSQL）+ `Argon2` 密码哈希 + 自建数据库会话
 - **前端**：`Leptos 0.6`（CSR / WASM）+ `Trunk`，由后端同源托管静态文件
 - **功能**：登录 / 注册 / 登出、修改密码、忘记密码（重置令牌）、用户增删改查、角色与权限（RBAC）、审计日志
-- **部署**：GitHub Actions 自动编译 / 单元测试 / 冒烟测试 / Docker 镜像构建，Codespaces 一键开发环境
+- **部署**：GitHub Actions 自动编译 / 单元测试 / 冒烟测试 / 推送 GHCR 预构建镜像（`ghcr.io/<owner>/user-panel:latest`），Codespaces 一键开发环境；Docker Compose 一键脚本优先拉取预构建镜像，新手无需本地装 Rust，也无需提前准备 `.env` 与任何 key
 
 > 仓库公开时 GitHub Actions 分钟数不限量；私有仓库每月也有 2000 分钟免费额度，通常够用。
 
@@ -16,8 +16,9 @@
 | 认证 | 注册（默认分配 `user` 角色）、登录（用户名或邮箱）、登出、会话 Cookie（HttpOnly + SameSite=Strict，7 天有效，数据库只存哈希） |
 | 密码 | Argon2id 哈希；修改密码（保留当前会话、注销其他会话）；忘记密码生成一次性重置令牌（30 分钟有效，开发模式随响应返回，生产模式只写日志 / 可接入邮件） |
 | 用户管理 | 列表 / 搜索 / 创建 / 编辑 / 启用禁用 / 删除 / 分配角色；禁止删除或禁用自己、禁止修改自己的角色 |
-| RBAC | 权限码：`user:read`、`user:write`、`role:manage`、`audit:read`；内置 `admin`（全部权限且锁定）、`user`（默认无权限）；可新建 / 编辑 / 删除自定义角色 |
-| 审计日志 | 登录成功/失败、注册、登出、密码修改/重置、用户与角色的所有写操作，分页查看 |
+| RBAC | 权限码：`user:read`、`user:write`、`role:manage`、`audit:read`、`media:read`、`media:manage`、`cloud:mount`、`strm:manage`、`pay:manage`、`db:manage`；内置 `admin`（全部权限且锁定）、`user`（默认仅 `media:read`）；可新建 / 编辑 / 删除自定义角色 |
+| 审计日志 | 登录成功/失败、注册、登出、密码修改/重置、用户与角色写操作、资源 / 网盘 / 挂载 / STRM / 支付 / 数据库管理等操作，分页查看 |
+| 数据库管理 | 仅 `db:manage` 管理员可见「数据库管理」页：PostgreSQL 概览（版本 / 容量 / 连接 / 表数量）、会话列表与终止、表结构与索引、表数据分页 / 排序 / 模糊搜索、导出 JSON、ANALYZE / VACUUM 维护、SQL 终端（默认只读，勾选后可写，单条语句 + 超时保护），全部操作写入审计日志 |
 | 安全 | 所有写请求要求自定义头 `x-requested-with: user-panel`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
 
 ## 目录结构
@@ -45,6 +46,20 @@ user-panel/
 ```
 
 ## 快速开始
+
+### 最简部署：3 步（推荐；Docker Compose + 预构建镜像，无需本地装 Rust，也无需先准备 `.env` 或任何 key）
+
+前提：装好 Docker（含 `docker compose` 插件）。
+
+1. 克隆仓库：`git clone https://github.com/alonuo/user-panel.git && cd user-panel`
+2. 一键启动：`bash scripts/docker-up.sh`（Windows PowerShell：`.\scripts\docker-up.ps1`）
+3. 查看初始管理员密码并打开 <http://localhost:3000> 登录（用户名 `admin`）：`docker compose logs app | grep 随机密码`
+
+脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/user-panel:latest`**（每次 main 分支 CI 自动构建发布，省去几分钟的 Rust 编译）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 打印初始密码。
+
+- 覆盖镜像地址：`USER_PANEL_IMAGE=...`；不想拉镜像、直接本地构建：`USER_PANEL_SKIP_PULL=1 bash scripts/docker-up.sh`。
+- **首次发布后请到 GitHub 仓库的 Packages 页面把 `user-panel` 包设为 Public**（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）。
+- 预构建镜像目前只发布 `linux/amd64`；ARM 服务器（树莓派等）请用 `USER_PANEL_SKIP_PULL=1` 本地构建。
 
 ### 方式一：GitHub Codespaces（推荐，无需本地安装）
 
@@ -95,12 +110,12 @@ docker run -d --name user-panel -p 3000:3000 \
 仓库根目录自带 `docker-compose.yml`（应用 + PostgreSQL 16，数据库与 STRM 媒体库都用命名卷持久化）：
 
 ```bash
-# 方式 A：一键脚本（推荐；首次运行会自动 cp .env.example .env，无需手动复制）
+# 方式 A：一键脚本（推荐；自动 cp .env.example .env，优先拉取 GHCR 预构建镜像，失败自动回退本地构建）
 bash scripts/docker-up.sh          # Windows PowerShell: .\scripts\docker-up.ps1
 
-# 方式 B：手动（不建 .env 也能起，全部走安全默认值；上面脚本等价于下面几步）
-cp .env.example .env               # 可跳过；需要自定义（数据库密码 / 域名 / 第三方 key）时再创建并修改
-docker compose up -d --build       # 首次会构建镜像（编译 Rust 后端 + Trunk 前端），需要几分钟
+# 方式 B：手动（不建 .env 也能起，全部走安全默认值）
+docker compose up -d               # 默认拉取预构建镜像（ghcr.io/alonuo/user-panel:latest），无需编译
+# docker compose up -d --build     # 想从本地源码构建（首次需要几分钟）
 docker compose logs app | grep 随机密码   # 取初始管理员（admin）随机密码；设置过 ADMIN_PASSWORD 则用该密码
 ```
 
@@ -199,6 +214,15 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | POST | `/api/strm/rules` | `strm:manage` | 新建刮削规则（ignore / rename / map_tmdb / set_type） |
 | PUT | `/api/strm/rules/{id}` | `strm:manage` | 更新刮削规则（全量字段） |
 | DELETE | `/api/strm/rules/{id}` | `strm:manage` | 删除刮削规则 |
+| GET | `/api/db/overview` | `db:manage` | PostgreSQL 概览（版本 / 库名 / 容量 / 连接数 / 表数量 / 当前会话 PID） |
+| GET | `/api/db/tables` | `db:manage` | 当前数据库全部表（schema / 表名 / 行数估算 / 占用空间） |
+| GET | `/api/db/tables/{schema}/{table}/structure` | `db:manage` | 表结构（字段、类型、可空、默认值、主键、索引） |
+| GET | `/api/db/tables/{schema}/{table}/rows?page=&limit=&sort=&order=&q=` | `db:manage` | 分页浏览表数据（limit ≤ 100，排序列白名单，`q` 任意列模糊搜索） |
+| GET | `/api/db/tables/{schema}/{table}/export?max_rows=` | `db:manage` | 导出表数据为 JSON 附件（最多 20000 行） |
+| GET | `/api/db/sessions` | `db:manage` | 数据库会话列表（`pg_stat_activity`，标记当前会话） |
+| POST | `/api/db/sessions/{pid}/terminate` | `db:manage` | 终止指定会话（拒绝终止当前请求自身会话） |
+| POST | `/api/db/maintenance` | `db:manage` | 维护：`analyze_all` / `analyze_table` / `vacuum_analyze_table` |
+| POST | `/api/db/query` | `db:manage` | 执行单条 SQL（默认只读，最多 500 行、超时 8 秒；`allow_write=true` 时在事务内执行写操作 / DDL，超时 15 秒） |
 
 错误响应统一为 `{ "error": "说明" }`，状态码含义：400 参数/业务错误、401 未登录、403 无权限/CSRF 头缺失/账号禁用、404 不存在、409 唯一约束冲突、500 内部错误。
 
@@ -210,14 +234,14 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **CI 三个任务**（`.github/workflows/ci.yml`）：
   1. `backend`：带 PostgreSQL 服务容器 → `cargo build` → `cargo test` → 冒烟脚本（覆盖认证、RBAC、用户/角色 CRUD、密码重置、审计日志、CSRF、自锁保护等 40+ 断言）
   2. `frontend`：安装 trunk → `trunk build --release` 并上传 `frontend/dist`
-  3. `docker`：构建镜像验证 Dockerfile
+  3. `docker`：校验 `docker-compose.yml` 并构建镜像；`main` 分支推送时自动发布 `ghcr.io/<owner>/user-panel:latest` 与 `:<sha>` 到 GHCR（供 `scripts/docker-up.sh` 直接拉取；PR 只构建校验不推送）
 
 每次成功构建后可在 Actions 的 Artifacts 中下载 `frontend-dist`（含 `index.html`、`*.wasm`、`*.js`、`styles-*.css`），配合任意主机上的后端二进制即可部署。
 
 ## 安全说明与后续可改进项
 
 - 当前会话 Cookie 设置了 `HttpOnly`、`SameSite=Strict`，写请求校验 `x-requested-with` 头；生产环境请置于 HTTPS 后并设置 `COOKIE_SECURE=true` 与 `APP_ENV=production`
-- 登录接口未做速率限制，公网部署前建议加限流（如 `tower-governor`）或放在反向代理限流之后
+- 登录接口已按 IP 限流（`LOGIN_RATE_LIMIT_MAX` / `LOGIN_RATE_LIMIT_WINDOW_SECS`，超限返回 429）；公网部署仍建议叠加反向代理限流
 - 忘记密码目前把令牌写入日志；接入真实邮件服务后即可去掉 `EXPOSE_RESET_TOKEN`
 - 审计日志 IP 取自 `x-forwarded-for` / `x-real-ip` 请求头，部署在可信反向代理后使用
 - 前端尚未做路由持久化（刷新后回到默认页），可按需接入 `leptos_router`
@@ -323,3 +347,16 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **API**：`GET /api/pay/catalog`（登录：套餐、渠道可用性、本人余额与 VIP 到期）、`POST /api/pay/orders`（登录：`{kind, package_id, channel}`）、`GET /api/pay/orders`（我的订单）、`GET /api/pay/orders/{order_no}`（本人/管理员，触发查单刷新）、`POST /api/pay/orders/{order_no}/mock-pay`（演示渠道结算）、`GET/POST /api/pay/notify/alipay`、`GET/POST /api/pay/notify/epay`（无需 CSRF 头），管理端 `GET/POST /api/pay/vip-packages`、`PUT/DELETE /api/pay/vip-packages/{id}`、`GET/POST /api/pay/topup-packages`、`PUT/DELETE /api/pay/topup-packages/{id}`、`GET /api/pay/admin/orders?page=&limit=&status=`。
 - **环境变量**：`ALIPAY_APP_ID`、`ALIPAY_APP_PRIVATE_KEY`、`ALIPAY_PUBLIC_KEY`、`ALIPAY_GATEWAY`、`EPAY_GATEWAY`、`EPAY_PID`、`EPAY_KEY`、`PAY_NOTIFY_BASE_URL`、`PAY_MOCK`（默认 `false`）。
 - **注意**：VIP 目前作为用户属性展示（余额 / 到期时间），未改变现有资源权限；如需「仅 VIP 可接收/播放资源」可后续加开关。真实支付宝/易支付需公网 HTTPS 回调地址（本地联调可用沙箱 + 内网穿透，或先只走查单轮询）；生产部署务必核对 `ALIPAY_*`/`EPAY_*` 与 `PAY_NOTIFY_BASE_URL`。
+
+## 数据库管理（PostgreSQL，仅 `db:manage` 管理员）
+
+- **入口**：管理员侧边栏「数据库管理」页（`DbAdminPage`；迁移 `0011_db_admin.sql` 新增权限 `db:manage`，默认仅授予 `admin`；后端实现在 `backend/src/db_admin.rs` 与 `backend/src/routes/db.rs`）。
+- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL），可终止其他会话（`pg_terminate_backend`，前端二次确认），**拒绝终止当前请求自身会话**（返回 400）。
+- **数据表**：表列表（schema、表名、行数估算、占用空间）→ 点「浏览数据」或「查看结构」展开：
+  - 「结构」页签：字段（列名 / 数据类型 / 是否可空 / 默认值 / 主键）与索引定义；
+  - 「数据」页签：分页（每页 30 / 50 / 100 行，后端上限 100）、按任意列升 / 降序排序（排序列必须存在于系统表）、任意列模糊搜索（`列::text ILIKE '%关键词%'`）、显示真实 `count(*)` 与总页数；
+  - 「导出 JSON」：按附件下载整表数据（分批 1000 行，最多 20000 行）；
+  - 单表维护：`ANALYZE` 与 `VACUUM (ANALYZE)`。
+- **SQL 终端**：默认只读（仅允许 `SELECT` / `WITH` / `VALUES` / `TABLE`，自动包成子查询限制最多 500 行并 `SET LOCAL statement_timeout = '8000'`）；勾选「允许写操作 / DDL」后可执行 `INSERT` / `UPDATE` / `DELETE` / DDL（事务内执行，超时 15 秒，成功即提交，返回影响行数）；**一次只允许一条语句**（状态机扫描，正确跳过字符串、双引号标识符、dollar-quote、行注释与块注释中的分号）；单条 SQL 最长 20000 字符；页面附「用户表前 20 行 / 各表行数估算 / 活跃会话 / 当前时间与版本」快捷示例。
+- **安全约束**：全部接口要求 `db:manage`；schema / 表 / 列等标识符先经系统表（`pg_class` / `information_schema.columns`）校验存在，再用双引号转义拼接，避免注入；维护动作只接受白名单；导出只读且限量；所有操作写入审计日志（`db.query`、`db.query_failed`、`db.export`、`db.maintenance`、`db.session_terminate`），SQL 摘要截断到 300 字符。
+- **注意**：`VACUUM` / `ANALYZE` 不能在事务中运行，后端直接用连接池 autocommit 执行；终止会话会导致该连接未提交事务回滚，请确认后再操作。

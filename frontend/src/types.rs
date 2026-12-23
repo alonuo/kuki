@@ -310,3 +310,95 @@ pub struct AdminOrdersResp {
     pub page: i64,
     pub limit: i64,
 }
+
+// ============================ 数据库管理 ============================
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbOverviewDto {
+    pub server_version: String,
+    pub database: String,
+    pub database_bytes: i64,
+    pub database_size: String,
+    pub started_at: Option<String>,
+    pub max_connections: i32,
+    pub active_connections: i64,
+    pub table_count: i64,
+    pub own_pid: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbTableDto {
+    pub schema: String,
+    pub name: String,
+    pub row_estimate: i64,
+    pub total_bytes: i64,
+    pub total_size: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbColumnDto {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default_value: Option<String>,
+    pub max_length: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbIndexDto {
+    pub name: String,
+    pub definition: String,
+    pub is_primary: bool,
+    pub is_unique: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbStructureDto {
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<DbColumnDto>,
+    pub primary_key: Vec<String>,
+    pub indexes: Vec<DbIndexDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbRowsPageDto {
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<serde_json::Value>,
+    pub total: i64,
+    pub page: i64,
+    pub limit: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbSessionDto {
+    pub pid: i32,
+    pub usename: Option<String>,
+    pub application_name: Option<String>,
+    pub client: Option<String>,
+    pub state: Option<String>,
+    pub query: String,
+    pub backend_start: Option<String>,
+    pub state_change: Option<String>,
+    pub is_self: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbQueryOutcomeDto {
+    pub kind: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<serde_json::Value>,
+    pub row_count: usize,
+    pub affected_rows: i64,
+    pub truncated: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DbActionResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub message: String,
+}

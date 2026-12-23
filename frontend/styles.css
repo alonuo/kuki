@@ -997,3 +997,66 @@ input[readonly] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ============================ 数据库管理页 ============================ */
+.sql-editor {
+  width: 100%;
+  min-height: 150px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+  background: #fbfcff;
+  resize: vertical;
+}
+
+.sql-editor:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(59, 110, 245, 0.12);
+}
+
+.inline-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.inline-controls select,
+.inline-controls input {
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.table.db-data td {
+  vertical-align: top;
+  max-width: 360px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.db-cell-null {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.audit-sql {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.table-empty {
+  padding: 10px 12px;
+  margin: 0;
+}

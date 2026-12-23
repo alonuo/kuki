@@ -9,6 +9,7 @@ pub mod tmdb;
 pub mod mounts;
 pub mod strm;
 pub mod pay;
+pub mod db;
 
 use axum::{
     extract::Request,
@@ -111,6 +112,15 @@ pub fn api_router() -> Router<AppState> {
             "/strm/rules/{id}",
             put(strm::update_rule).delete(strm::delete_rule),
         )
+        .route("/db/overview", get(db::overview))
+        .route("/db/tables", get(db::tables))
+        .route("/db/tables/{schema}/{table}/structure", get(db::table_structure))
+        .route("/db/tables/{schema}/{table}/rows", get(db::table_rows))
+        .route("/db/tables/{schema}/{table}/export", get(db::table_export))
+        .route("/db/sessions", get(db::sessions))
+        .route("/db/sessions/{pid}/terminate", post(db::terminate_session))
+        .route("/db/maintenance", post(db::maintenance))
+        .route("/db/query", post(db::run_query))
         .route("/mounts", get(mounts::list_mounts).post(mounts::create_mount))
         .route(
             "/mounts/{id}",

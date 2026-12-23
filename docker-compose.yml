@@ -1,11 +1,13 @@
 # 用户管理面板 Docker Compose 部署（PostgreSQL + 面板应用）
 #
-# 快速开始（无需提前准备 .env，直接启动）：
-#   docker compose up -d --build
-#   docker compose logs app | grep 随机密码   # 首次启动会打印初始管理员 admin 的随机密码
-#   打开 http://localhost:3000
-# 一键脚本（等价于自动 cp .env.example .env 再启动）：bash scripts/docker-up.sh 或 .\scripts\docker-up.ps1
-# 需要自定义（域名 / 第三方 key / 数据库密码）时：cp .env.example .env → 修改 → docker compose up -d
+# 最简 3 步（无需提前准备 .env，也不需要本地装 Rust）：
+#   1) bash scripts/docker-up.sh        # Windows PowerShell: .\scripts\docker-up.ps1
+#   2) docker compose logs app | grep 随机密码   # 首次启动会打印初始管理员 admin 的随机密码
+#   3) 打开 http://localhost:3000
+# 一键脚本会自动生成 .env，并优先拉取 GHCR 预构建镜像（ghcr.io/alonuo/user-panel:latest），
+# 拉取失败（网络受限 / 包尚未公开 / ARM 架构）才回退本地构建：docker compose up -d --build。
+# 也可直接 docker compose up -d（默认拉取预构建镜像）；本地源码构建：docker compose up -d --build。
+# 需要自定义（域名 / 第三方 key / 数据库密码）时：编辑 .env 后 docker compose up -d 生效。
 #
 # 说明：
 # - 面板应用在容器内固定监听 3000，映射到宿主机 ${APP_PORT:-3000}
@@ -35,10 +37,11 @@ services:
       retries: 20
 
   app:
+    # 默认使用 CI 自动发布的预构建镜像（新手无需本地编译 Rust）；拉取失败或想改源码时用 --build 本地构建
+    image: ${USER_PANEL_IMAGE:-ghcr.io/alonuo/user-panel:latest}
     build:
       context: .
       dockerfile: Dockerfile
-    image: user-panel:latest
     restart: unless-stopped
     depends_on:
       db:

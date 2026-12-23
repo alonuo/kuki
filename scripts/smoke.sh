@@ -84,7 +84,7 @@ expect_eq "$code" "403" "missing csrf header rejected"
 login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
 expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
 expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
-  "audit:read,cloud:mount,media:manage,media:read,pay:manage,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
+   "audit:read,cloud:mount,db:manage,media:manage,media:read,pay:manage,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
 
 # 4. 注册 alice（普通用户，自动登录）
 reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
@@ -618,6 +618,98 @@ code=$(status_code "$ALICE_JAR" POST /api/pay/orders "{\"kind\":\"vip\",\"packag
 expect_eq "$code" "404" "order for deleted package rejected"
 expect_eq "$(api "$ADMIN_JAR" GET /api/pay/catalog | jq -r .balance_cents)" "0" "admin catalog reads own wallet (sanity)"
 
+# 14g. 数据库管理（仅 db:manage 管理员；直接操作 CI 的真实 PostgreSQL）
+code=$(status_code "$ALICE_JAR" GET /api/db/overview)
+expect_eq "$code" "403" "regular user cannot view db overview"
+code=$(status_code "$ANON_JAR" GET /api/db/overview)
+expect_eq "$code" "401" "anonymous cannot view db overview"
+code=$(status_code "$ALICE_JAR" POST /api/db/query '{"sql":"SELECT 1"}')
+expect_eq "$code" "403" "regular user cannot run sql"
+code=$(status_code "$ALICE_JAR" POST /api/db/maintenance '{"action":"analyze_all"}')
+expect_eq "$code" "403" "regular user cannot run maintenance"
+dbo=$(api "$ADMIN_JAR" GET /api/db/overview)
+expect_eq "$(echo "$dbo" | jq -r '.database | length > 0')" "true" "admin reads db overview"
+expect_eq "$(echo "$dbo" | jq -r '.server_version | length > 0')" "true" "db overview reports server version"
+expect_eq "$(echo "$dbo" | jq -r '.database_size | length > 0')" "true" "db overview reports database size"
+expect_eq "$(echo "$dbo" | jq -r '.table_count >= 5')" "true" "db overview counts tables"
+expect_eq "$(echo "$dbo" | jq -r '.own_pid > 0')" "true" "db overview reports own pid"
+
+dbt=$(api "$ADMIN_JAR" GET /api/db/tables)
+expect_eq "$(echo "$dbt" | jq -r '[.[] | select(.name=="users")] | length')" "1" "table list contains users"
+expect_eq "$(echo "$dbt" | jq -r '[.[] | select(.name=="pay_orders")] | length')" "1" "table list contains pay_orders"
+expect_eq "$(echo "$dbt" | jq -r '[.[] | select(.name=="users")][0] | (.schema=="public") and (.row_estimate >= 0) and (.total_size | length > 0)')" "true" "table list exposes schema, row estimate and size"
+
+dbs=$(api "$ADMIN_JAR" GET /api/db/tables/public/users/structure)
+expect_eq "$(echo "$dbs" | jq -r '[.columns[] | select(.name=="username")] | length')" "1" "structure lists username column"
+expect_eq "$(echo "$dbs" | jq -r '[.columns[] | select(.name=="username")][0].nullable')" "false" "structure reports column nullability"
+expect_eq "$(echo "$dbs" | jq -r '.primary_key | length >= 1')" "true" "structure lists primary key"
+expect_eq "$(echo "$dbs" | jq -r '.indexes | length >= 1')" "true" "structure lists indexes"
+code=$(status_code "$ADMIN_JAR" GET /api/db/tables/public/not_a_real_table/structure)
+expect_eq "$code" "404" "structure of missing table returns 404"
+
+dbr=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?page=1&limit=2&sort=id&order=asc")
+expect_eq "$(echo "$dbr" | jq -r '.rows | length')" "2" "rows page respects limit"
+expect_eq "$(echo "$dbr" | jq -r '.total >= 2')" "true" "rows page reports total"
+expect_eq "$(echo "$dbr" | jq -r '.columns | index("username") != null')" "true" "rows page returns column names"
+expect_eq "$(echo "$dbr" | jq -r '([.rows[].id] == ([.rows[].id] | sort))')" "true" "rows sorted ascending by id"
+dbr2=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?page=1&limit=5&sort=id&order=desc")
+expect_eq "$(echo "$dbr2" | jq -r '.rows[0].id > .rows[-1].id')" "true" "rows sorted descending by id"
+dbr3=$(api "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?page=1&limit=10&q=alice")
+expect_eq "$(echo "$dbr3" | jq -r '[.rows[] | select(.username=="alice")] | length')" "1" "rows search filters matching rows"
+code=$(status_code "$ADMIN_JAR" GET "/api/db/tables/public/users/rows?sort=no_such_column")
+expect_eq "$code" "400" "unknown sort column rejected"
+
+dbe=$(api "$ADMIN_JAR" GET /api/db/tables/public/users/export)
+expect_eq "$(echo "$dbe" | jq -r 'type')" "array" "export returns json array"
+expect_eq "$(echo "$dbe" | jq -r '[.[] | select(.username=="admin")] | length')" "1" "export contains admin row"
+code=$(status_code "$ADMIN_JAR" GET /api/db/tables/public/not_a_real_table/export)
+expect_eq "$code" "404" "export of missing table returns 404"
+
+dbq=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"SELECT username FROM users WHERE username = '\''admin'\''"}')
+expect_eq "$(echo "$dbq" | jq -r .kind)" "rows" "read-only query returns rows"
+expect_eq "$(echo "$dbq" | jq -r '.columns | join(",")')" "username" "query returns column names"
+expect_eq "$(echo "$dbq" | jq -r '.rows[0].username')" "admin" "query returns row data"
+expect_eq "$(echo "$dbq" | jq -r .affected_rows)" "0" "query reports zero affected rows"
+code=$(status_code "$ADMIN_JAR" POST /api/db/query '{"sql":"DELETE FROM users"}')
+expect_eq "$code" "400" "write rejected without allow_write"
+code=$(status_code "$ADMIN_JAR" POST /api/db/query '{"sql":"SELECT 1; SELECT 2"}')
+expect_eq "$code" "400" "multiple statements rejected"
+code=$(status_code "$ADMIN_JAR" POST /api/db/query '{"sql":"   "}')
+expect_eq "$code" "400" "empty sql rejected"
+code=$(status_code "$ADMIN_JAR" POST /api/db/maintenance '{"action":"drop_all"}')
+expect_eq "$code" "400" "unknown maintenance action rejected"
+
+# 写操作（allow_write=true）：建临时表 / 插入 / 更新 / 删除（事务内执行并自动提交）
+w1=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"CREATE TABLE public.db_smoke_tmp (id serial PRIMARY KEY, note text)","allow_write":true}')
+expect_eq "$(echo "$w1" | jq -r .kind)" "affected" "write query creates temp table"
+expect_eq "$(echo "$w1" | jq -r .affected_rows)" "0" "DDL reports zero affected rows"
+w2=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"INSERT INTO public.db_smoke_tmp (note) VALUES ('\''a'\''), ('\''b'\'')","allow_write":true}')
+expect_eq "$(echo "$w2" | jq -r .affected_rows)" "2" "insert reports 2 affected rows"
+w3=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"UPDATE public.db_smoke_tmp SET note = '\''c'\'' WHERE note = '\''a'\''","allow_write":true}')
+expect_eq "$(echo "$w3" | jq -r .affected_rows)" "1" "update reports 1 affected row"
+w4=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"SELECT count(*) AS n FROM public.db_smoke_tmp"}')
+expect_eq "$(echo "$w4" | jq -r '.rows[0].n')" "2" "written rows visible to select"
+w5=$(post_json "$ADMIN_JAR" POST /api/db/query '{"sql":"DROP TABLE public.db_smoke_tmp","allow_write":true}')
+expect_eq "$(echo "$w5" | jq -r .kind)" "affected" "write query drops temp table"
+
+# 表维护（ANALYZE / VACUUM ANALYZE）
+m1=$(post_json "$ADMIN_JAR" POST /api/db/maintenance '{"action":"analyze_table","schema":"public","table":"users"}')
+expect_eq "$(echo "$m1" | jq -r .ok)" "true" "analyze single table"
+m2=$(post_json "$ADMIN_JAR" POST /api/db/maintenance '{"action":"vacuum_analyze_table","schema":"public","table":"users"}')
+expect_eq "$(echo "$m2" | jq -r .ok)" "true" "vacuum analyze single table"
+m3=$(post_json "$ADMIN_JAR" POST /api/db/maintenance '{"action":"analyze_all"}')
+expect_eq "$(echo "$m3" | jq -r .ok)" "true" "analyze whole database"
+
+# 会话列表与终止：拒绝终止自身会话（400）；不存在的 pid 返回 ok=false
+dbsess=$(api "$ADMIN_JAR" GET /api/db/sessions)
+expect_eq "$(echo "$dbsess" | jq -r 'length >= 1')" "true" "sessions list not empty"
+expect_eq "$(echo "$dbsess" | jq -r '[.[] | select(.is_self==true)] | length')" "1" "sessions marks current session"
+OWN_PID=$(echo "$dbsess" | jq -r '[.[] | select(.is_self==true)][0].pid')
+code=$(status_code "$ADMIN_JAR" POST "/api/db/sessions/$OWN_PID/terminate" '{}')
+expect_eq "$code" "400" "terminating own session rejected"
+ts=$(post_json "$ADMIN_JAR" POST /api/db/sessions/999999/terminate '{}')
+expect_eq "$(echo "$ts" | jq -r .ok)" "false" "terminating missing session reports ok=false"
+
 # 15. 审计日志
 audit=$(api "$ADMIN_JAR" GET "/api/audit?page=1&limit=100")
 total=$(echo "$audit" | jq -r .total)
@@ -645,7 +737,7 @@ expect_eq "$code" "404" "deleted bob returns 404"
 
 # 删除/登出之后再次检查审计日志
 audit2_items=$(for p in 1 2 3 4 5; do api "$ADMIN2_JAR" GET "/api/audit?page=$p&limit=100" | jq -c '.items[]'; done)
-for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete; do
+for action in auth.logout user.delete media.create media.update media.delete media.fetch media.receive media.transfer media.play media.watched media.cleanup cloud.bind_cookie cloud.unbind_cookie mount.create mount.update mount.delete strm.job_create strm.job_update strm.job_delete strm.run strm.settings_update strm.rule_create strm.rule_update strm.rule_delete pay.order_request pay.order_paid pay.mock_pay pay.vip_package_create pay.vip_package_update pay.vip_package_delete db.query db.query_failed db.maintenance db.session_terminate db.export; do
   echo "$audit2_items" | jq -e --arg a "$action" 'select(.action == $a)' >/dev/null || { echo "FAIL: audit missing action $action"; exit 1; }
   echo "OK: audit has $action"
 done
