@@ -1,0 +1,82 @@
+# 用户管理面板 Docker Compose 部署（PostgreSQL + 面板应用）
+#
+# 快速开始：
+#   cp .env.example .env        # 按需修改 POSTGRES_PASSWORD / ADMIN_PASSWORD / CK_ENCRYPTION_KEY 等
+#   docker compose up -d --build
+#   浏览器打开 http://localhost:3000 （默认管理员 admin / .env 中的 ADMIN_PASSWORD）
+#
+# 说明：
+# - 面板应用在容器内固定监听 3000，映射到宿主机 ${APP_PORT:-3000}
+# - 数据库使用内部网络 db:5432，数据保存在命名卷 pgdata；升级镜像不会丢数据
+# - 本地 STRM 媒体库保存在命名卷 strm_library（容器内 /app/strm_library）；
+#   若要让 Emby / Jellyfin / Kodi 直接扫描宿主机目录，可把 app.volumes 里的
+#   strm_library:/app/strm_library 换成 ./strm_library:/app/strm_library
+# - APP_ENV=production 时 CK_ENCRYPTION_KEY 必填，且禁止 CLOUD_DRIVER_MOCK / PAY_MOCK
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-user_panel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-user_panel_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-user_panel}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: user-panel:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-user_panel}:${POSTGRES_PASSWORD:-user_panel_change_me}@db:5432/${POSTGRES_DB:-user_panel}
+      PORT: "3000"
+      APP_ENV: ${APP_ENV:-production}
+      FRONTEND_DIST: /app/dist
+      STRM_ROOT_DIR: /app/strm_library
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      CK_ENCRYPTION_KEY: ${CK_ENCRYPTION_KEY:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      EXPOSE_RESET_TOKEN: ${EXPOSE_RESET_TOKEN:-false}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      CLOUD_DRIVER_MOCK: ${CLOUD_DRIVER_MOCK:-false}
+      PAY_MOCK: ${PAY_MOCK:-false}
+      LOGIN_RATE_LIMIT_MAX: ${LOGIN_RATE_LIMIT_MAX:-5}
+      LOGIN_RATE_LIMIT_WINDOW_SECS: ${LOGIN_RATE_LIMIT_WINDOW_SECS:-600}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_TLS: ${SMTP_TLS:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      ALIPAY_APP_ID: ${ALIPAY_APP_ID:-}
+      ALIPAY_APP_PRIVATE_KEY: ${ALIPAY_APP_PRIVATE_KEY:-}
+      ALIPAY_PUBLIC_KEY: ${ALIPAY_PUBLIC_KEY:-}
+      ALIPAY_GATEWAY: ${ALIPAY_GATEWAY:-}
+      EPAY_GATEWAY: ${EPAY_GATEWAY:-}
+      EPAY_PID: ${EPAY_PID:-}
+      EPAY_KEY: ${EPAY_KEY:-}
+      PAY_NOTIFY_BASE_URL: ${PAY_NOTIFY_BASE_URL:-}
+    volumes:
+      - strm_library:/app/strm_library
+      # 宿主机目录方式（给 Emby / Jellyfin 扫描）：
+      # - ./strm_library:/app/strm_library
+
+volumes:
+  pgdata:
+  strm_library:

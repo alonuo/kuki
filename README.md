@@ -90,6 +90,25 @@ docker run -d --name user-panel -p 3000:3000 \
   user-panel
 ```
 
+### 方式四：Docker Compose（推荐，一键起 PostgreSQL + 面板）
+
+仓库根目录自带 `docker-compose.yml`（应用 + PostgreSQL 16，数据库与 STRM 媒体库都用命名卷持久化）：
+
+```bash
+cp .env.example .env          # 按需修改：POSTGRES_PASSWORD、ADMIN_PASSWORD、CK_ENCRYPTION_KEY、APP_BASE_URL 等
+docker compose up -d --build  # 首次会构建镜像（编译 Rust 后端 + Trunk 前端），需要几分钟
+docker compose logs -f app    # 查看启动日志（自动建表、初始化管理员）
+```
+
+打开 <http://localhost:3000>（默认管理员 `admin` / `.env` 中的 `ADMIN_PASSWORD`）。
+
+要点：
+- **`.env` 同时被 Compose 用于变量替换**：`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`、`APP_PORT`、以及面板的全部环境变量（`ADMIN_*`、`CK_ENCRYPTION_KEY`、`TMDB_API_KEY`、`ALIPAY_*`、`EPAY_*` 等）；`DATABASE_URL` 由 Compose 固定拼成 `postgres://…@db:5432/…`，无需手改。
+- **`APP_ENV=production`**（未设置时的默认值；`.env.example` 中为 `development`）时 `CK_ENCRYPTION_KEY` 必填，并禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`；正式 HTTPS 部署把 `COOKIE_SECURE=true`、`APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。
+- **STRM 媒体库**：默认保存在命名卷 `strm_library`（容器内 `/app/strm_library`）；要让 Emby / Jellyfin 扫描宿主机目录，把 `docker-compose.yml` 中 `app.volumes` 的 `strm_library:/app/strm_library` 换成 `./strm_library:/app/strm_library`（宿主机目录需对容器内 uid 10001 可写，例如 `sudo chown -R 10001:10001 ./strm_library`）。
+- **数据持久化与升级**：数据库在 `pgdata` 卷，`docker compose down` 不会删除；升级时重新 `docker compose up -d --build` 会自动执行新迁移。只有加 `-v` 的 `docker compose down -v` 才会清空数据。
+- **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS（代理记得透传 `X-Forwarded-For`，登录限流按该头统计）。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
