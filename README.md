@@ -184,7 +184,7 @@ docker run -d --name user-panel -p 3000:3000 \
 ## 网盘 CK 绑定与影视资源
 
 - 普通用户（`user` 角色）默认可访问「影视资源」页并绑定自己的网盘 CK；管理员通过「资源管理」发布资源（标题、分类、网盘类型、分享链接、提取码、海报、简介）。
-- **CK 绑定**：用户在「网盘账号」页粘贴 115 或 123 网盘的浏览器 Cookie：115 需包含 `UID` 与 `CID`/`SEID`；123 需包含登录令牌字段（如 `authorToken` / `accessToken`）。后端仅做格式校验，不访问第三方接口。
+- **CK 绑定**：用户在「网盘账号」页粘贴 115 或 123 网盘的浏览器 Cookie：115 需包含 `UID` 与 `CID`/`SEID`；123 需包含登录令牌字段（`sso-token`，或旧版 `authorToken` / `accessToken`）。后端仅做格式校验，不访问第三方接口。
 - **加密存储**：CK 使用 AES-256-GCM（随机 nonce）加密后入库，密钥由 `CK_ENCRYPTION_KEY` 经 SHA-256 派生；接口与页面只返回脱敏预览（前 6 位 + `****` + 后 4 位），绝不回显完整 CK。
 - **获取资源**：`POST /api/media/{id}/fetch` 要求当前用户已绑定与资源相同网盘的 CK，否则返回 400「请先绑定…」；成功后返回分享链接与提取码并写入审计日志（`media.fetch`）。资源列表对普通用户隐藏链接与提取码（`?include_secret=true` 仅对 `media:manage` 生效）。
 - **权限**：新增 `media:read`（浏览/获取资源，默认授予 `user` 与 `admin`）与 `media:manage`（发布/编辑/删除资源，仅 `admin`）。
@@ -229,7 +229,7 @@ docker run -d --name user-panel -p 3000:3000 \
 | 新文件解析 | 115 不回传新 ID：转存后轮询目标目录，按 sha1 / 文件名差集找到新文件，取 `fid` 与 `pc`（pickcode） | 123 不回传新 ID：对根目录 `b/api/file/list/new` 做前后差集找到新 FileId |
 | 直链 | `POST https://proapi.115.com/app/chrome/downurl?t=<秒>`，form `data=m115_encrypt({"pickcode":...})`（新增 `backend/src/crypto_m115.rs` 实现 m115 的 XOR + RSA 分段变换），响应 `data` 同 key 解密取 `url.url` | `POST https://yun.123pan.com/b/api/file/download_info`，`DownloadUrl` 的 `params` 为 base64 编码的真实直链 |
 | 删除本人副本 | `POST https://webapi.115.com/rb/delete`，form `fid[0]=<fid>` | `POST https://yun.123pan.com/b/api/file/trash`，body `fileTrashInfoList:[文件对象]`（从根目录列表取） |
-| 鉴权 | 用户 CK（`UID`/`CID`/`SEID`） | 从 CK 中取 `authorToken` / `accessToken` 作为 `Authorization: Bearer`，并在每个请求附加 `signPath(path,"web","3")` 签名 query（CRC32，已用单元测试固定） |
+| 鉴权 | 用户 CK（`UID`/`CID`/`SEID`） | 从 CK 中取 `sso-token`（实测有效；兼容 `authorToken` / `accessToken`）作为 `Authorization: Bearer`，并在每个请求附加 `signPath(path,"web","3")` 签名 query（CRC32，已用单元测试与真实接口双重验证） |
 
 参考来源：AList（`AlistGo/alist`：`drivers/115`、`drivers/115_share`、`drivers/123`、`drivers/123_share`）、OpenList（`OpenListTeam/OpenList` 同名驱动）、115driver（`SheltonZhu/115driver`，含 m115 加密与 `downurl` 协议）、elevengo（`deadblue/elevengo`，含 share/receive 表单字段与 m115 实现）、PowerList（`power721/PowerList`：115/123 分享转存 `share/receive`、`goapi/v1/file/copy/save` 真实抓包实现）。
 
@@ -237,4 +237,4 @@ docker run -d --name user-panel -p 3000:3000 \
 
 - 115 开放平台（open.115.com）与 123 云盘开放平台（open.123pan.com）是正式授权渠道，但都需要申请应用（client_id / client_secret）并走 OAuth 授权换取 access_token，且 **115 开放平台没有「接收他人分享」的接口**（AList/PowerList 均如此说明），所以「管理员发资源 → 用户凭 CK 转存」这一流程只能走上面的网页端接口；
 - 开源项目里 `115_open` / `123_open` 走的是开放平台接口，可稳定下载本人网盘文件、按 MD5 秒传，适合后续在用户提供开放平台凭据后作为可选的第二种驱动接入；
-- 真实驱动仍需在部署环境中用真实账号验证一次（CI 只验证 mock 流程与协议解析单元测试）；接口字段变化时，按上表定位到 `cloud_transfer.rs` 对应单点函数修改即可。
+- **真实账号实测记录（本机 Chrome 159 登录态）**：123 已验证通过——`signPath(path,"web","3")` 签名 query + `Authorization: Bearer <sso-token>`（来自 `user.123pan.cn` Cookie）访问 `yun.123pan.com/b/api/file/list/new` 返回 `code=0`，`file/download_info` 返回 `DownloadUrl`（`params` base64 解包后为真实 CDN 直链）；不带令牌或签名返回 `code=20101 未登录`。115：`115cdn.com/webapi/share/snap` 与 `webapi.115.com/share/snap` 两个端点均在线（非法分享码返回 `state:false, errno:990002 参数错误`）；115 的登录态（Cookie 需含 `UID`/`CID`/`SEID`）与转存接口尚未用真实账号实测。接口字段变化时，按上表定位到 `cloud_transfer.rs` 对应单点函数修改即可。

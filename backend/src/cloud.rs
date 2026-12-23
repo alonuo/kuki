@@ -90,7 +90,7 @@ pub fn validate_cookie(provider: &str, cookie: &str) -> Result<(), ApiError> {
             });
             if !looks_like_token {
                 return Err(ApiError::bad_request(
-                    "123 云盘 Cookie 需包含登录令牌字段（如 authorToken / accessToken）",
+                    "123 云盘 Cookie 需包含登录令牌字段（如 sso-token / authorToken / accessToken）",
                 ));
             }
         }
@@ -201,6 +201,7 @@ mod tests {
 
         assert!(validate_cookie("123", "authorToken=abc123; accessToken=def456").is_ok());
         assert!(validate_cookie("123", "passport=abc123456").is_ok());
+        assert!(validate_cookie("123", "sso-token=eyJhbGciOi.payload.sig").is_ok());
         assert!(validate_cookie("123", "foo=bar; baz=qux").is_err());
         assert!(validate_cookie("other", "a=b").is_err());
     }

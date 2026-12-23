@@ -664,10 +664,11 @@ fn signed_url_123(url: &str) -> String {
     format!("{url}{sep}{k}={v}")
 }
 
-/// 从 123 云盘 CK 中取登录令牌（`authorToken` / `accessToken`），作为 `Authorization: Bearer`。
+/// 从 123 云盘 CK 中取登录令牌，作为 `Authorization: Bearer`。
+/// 真实浏览器登录后令牌在 `user.123pan.cn` 的 `sso-token`（JWT）；兼容旧版 `authorToken` / `accessToken`。
 fn token_123(cookie: &str) -> Result<String, ApiError> {
     let pairs = cloud::parse_cookie_pairs(cookie);
-    for name in ["authorToken", "accessToken"] {
+    for name in ["sso-token", "authorToken", "accessToken"] {
         if let Some((_, value)) = pairs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
             let value = value.trim().trim_start_matches("Bearer ").trim().to_string();
             if !value.is_empty() {
@@ -676,7 +677,7 @@ fn token_123(cookie: &str) -> Result<String, ApiError> {
         }
     }
     Err(ApiError::bad_request(
-        "123 云盘 CK 中缺少 authorToken / accessToken，请重新从已登录的 123 云盘网页复制完整 Cookie",
+        "123 云盘 CK 中缺少登录令牌（sso-token / authorToken / accessToken），请重新从已登录的 123 云盘网页复制完整 Cookie",
     ))
 }
 
@@ -1087,6 +1088,11 @@ mod tests {
 
     #[test]
     fn token_123_reads_bearer_from_cookie() {
+        // 真实浏览器 Cookie：登录令牌在 user.123pan.cn 的 sso-token（JWT）里
+        assert_eq!(
+            token_123("sso-token=eyJhbGciOi.abc.def; other=1").unwrap(),
+            "eyJhbGciOi.abc.def"
+        );
         assert_eq!(
             token_123("authorToken=abc123; other=1").unwrap(),
             "abc123"
