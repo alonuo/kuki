@@ -438,6 +438,8 @@ pub struct DbRestoreOutcomeDto {
     pub tables: usize,
     pub rows: usize,
     pub message: String,
+    #[serde(default)]
+    pub pre_restore_backup: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

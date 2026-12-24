@@ -18,7 +18,7 @@
 | 用户管理 | 列表 / 搜索 / 创建 / 编辑 / 启用禁用 / 删除 / 分配角色；禁止删除或禁用自己、禁止修改自己的角色 |
 | RBAC | 权限码：`user:read`、`user:write`、`role:manage`、`audit:read`、`media:read`、`media:manage`、`cloud:mount`、`strm:manage`、`pay:manage`、`db:manage`；内置 `admin`（全部权限且锁定）、`user`（默认仅 `media:read`）；可新建 / 编辑 / 删除自定义角色 |
 | 审计日志 | 登录成功/失败、注册、登出、密码修改/重置、用户与角色写操作、资源 / 网盘 / 挂载 / STRM / 支付 / 数据库管理等操作，分页查看 |
-| 数据库管理 | 仅 `db:manage` 管理员可见「数据库管理」页：PostgreSQL 概览（版本 / 容量 / 连接 / 表数量）、会话列表与终止、表结构与索引、表数据分页 / 排序 / 模糊搜索、导出 JSON、ANALYZE / VACUUM 维护、SQL 终端（默认只读，勾选后可写，单条语句 + 超时保护），全部操作写入审计日志 |
+| 数据库备份与恢复 | 仅 `db:manage` 管理员可见：整库 JSON 备份下载（禁止缓存）与覆盖式恢复（显式确认、恢复前自动生成当前整库备份、审计日志）；SQL 终端、表浏览/导出、维护、会话终止、连接设置等高风险功能已移除 |
 | 播放器对接 | 管理员「播放器对接」页配置 Emby 服务器（地址 + 加密存储的 API Key；测试连接 / 媒体库 / 触发扫描 / 正在播放会话）与 Infuse / SenPlayer / Hills / 通用播放器的 URL Scheme 跳转模板；用户「播放器」页为已转存到本人网盘的资源生成**签名播放链接**（HMAC-SHA256 + 有效期），外部播放器免登录访问即实时换取最新网盘直链并 302 跳转；权限码 `player:manage`，相关操作写入审计日志 |
 | 安全 | 所有写请求要求自定义头 `x-requested-with: kuki`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
 
@@ -94,7 +94,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
   ```bash
   docker compose -f docker-compose.yml -f docker-compose.hostdb.yml up -d
   ```
-  面板只使用目标库（默认 `kuki`，缺失时仅新建该库本身并维护自己的表），**不会修改或删除服务器上任何其它已有数据库**。凭据/地址不同时在 `.env` 配置 `HOST_PG_URL` 或 `HOST_PG_HOST` / `HOST_PG_PORT` / `HOST_PG_USER` / `HOST_PG_PASSWORD` / `HOST_PG_DATABASE`；想强制用内置库设 `USE_HOST_PG=0`。部署后可在面板「数据库管理 → 连接设置」查看当前连接并预留自定义对接（重启生效）。
+  面板只使用目标库（默认 `kuki`，缺失时仅新建该库本身并维护自己的表），**不会修改或删除服务器上任何其它已有数据库**。凭据/地址不同时在 `.env` 配置 `HOST_PG_URL` 或 `HOST_PG_HOST` / `HOST_PG_PORT` / `HOST_PG_USER` / `HOST_PG_PASSWORD` / `HOST_PG_DATABASE`；想强制用内置库设 `USE_HOST_PG=0`。部署后可在管理员「平台设置 → 备份与恢复」下载整库备份或恢复数据。
 
 要点：
 - **`.env` 同时被 Compose 用于变量替换**：`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`、`APP_PORT`、以及面板的全部环境变量（`ADMIN_*`、`CK_ENCRYPTION_KEY`、`TMDB_API_KEY`、`ALIPAY_*`、`EPAY_*` 等）；`DATABASE_URL` 由 Compose 固定拼成 `postgres://…@db:5432/…`，无需手改。
@@ -102,7 +102,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **`APP_ENV=production`**（未设置时的默认值；`.env.example` 也已改为 `production`，安全默认）时禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`（会启动失败），并默认开启 `COOKIE_SECURE`；正式 HTTPS 部署请把 `APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。`CK_ENCRYPTION_KEY` 留空也可用（自动生成密钥文件，见下方「先部署、后填 key」）。
 - **STRM 媒体库与 TMDB 刮削落盘**：Compose 将宿主机 `./strm` 挂载到容器 `/app/strm`；`.strm`、`movie.nfo` / `tvshow.nfo`、`poster.jpg` 以及按标题/年份生成的目录名都在 `./strm` 下；Emby / Jellyfin 只需挂载同一个 `./strm` 目录（只读即可）扫描。**TMDB 刮削到的标题 / 年份 / tmdbid / 简介不会写入数据库**，`strm_files` 仅保留同步索引、直链与分享/收据关联，观看记录与 IP 保存在数据库 `play_records`。Linux 首次启动如遇权限拒绝：`sudo chown -R 10001:10001 ./data ./strm`。
 - **数据持久化与升级**：数据库在 `./pgdata`，应用数据在 `./data`（含 `ck_encryption_key`，请妥善备份）；`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh` 本地重建），启动时会自动执行新数据库迁移。只有手动删除 `./pgdata` / `./data` 才会清空对应数据。
-- **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行在容器内执行：`docker compose exec app kuki backup /app/data/backup.json` 与 `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql`）。
+- **迁移 / 恢复数据**：面板「平台设置 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复（恢复前自动备份当前整库、需二次确认）；命令行在容器内执行：`docker compose exec app kuki backup /app/data/backup.json` 与 `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql`）。
 - **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS。审计与登录限流默认按 TCP 对端地址识别客户端；若面板前有可信反向代理，请在 `.env` 设置 `TRUST_PROXY_HEADERS=true`（并确保代理覆盖客户端传来的 `X-Forwarded-For`）。
 - **先部署、后填 key（零 key 也能启动）**：`.env` 里 `CK_ENCRYPTION_KEY`、`ADMIN_PASSWORD`、`TMDB_API_KEY`、`SMTP_*`、`ALIPAY_*`、`EPAY_*` 全部可以先留空，直接 `docker compose up -d`：
   - `CK_ENCRYPTION_KEY` 留空时自动生成并持久化在 `./data`（容器内 `/app/data/ck_encryption_key`，重启不变，**请备份该目录**；更换密钥会导致已保存的网盘 CK 无法解密）；
@@ -196,17 +196,8 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | POST | `/api/strm/rules` | `strm:manage` | 新建刮削规则（ignore / rename / map_tmdb / set_type） |
 | PUT | `/api/strm/rules/{id}` | `strm:manage` | 更新刮削规则（全量字段） |
 | DELETE | `/api/strm/rules/{id}` | `strm:manage` | 删除刮削规则 |
-| GET | `/api/db/overview` | `db:manage` | PostgreSQL 概览（版本 / 库名 / 容量 / 连接数 / 表数量 / 当前会话 PID） |
-| GET | `/api/db/tables` | `db:manage` | 当前数据库全部表（schema / 表名 / 行数估算 / 占用空间） |
-| GET | `/api/db/tables/{schema}/{table}/structure` | `db:manage` | 表结构（字段、类型、可空、默认值、主键、索引） |
-| GET | `/api/db/tables/{schema}/{table}/rows?page=&limit=&sort=&order=&q=` | `db:manage` | 分页浏览表数据（limit ≤ 100，排序列白名单，`q` 任意列模糊搜索） |
-| GET | `/api/db/tables/{schema}/{table}/export?max_rows=` | `db:manage` | 导出表数据为 JSON 附件（最多 20000 行） |
-| GET | `/api/db/sessions` | `db:manage` | 数据库会话列表（`pg_stat_activity`，标记面板自身连接池会话） |
-| POST | `/api/db/sessions/{pid}/terminate` | `db:manage` | 终止指定会话（拒绝终止面板自身连接池中的会话，返回 400） |
-| POST | `/api/db/maintenance` | `db:manage` | 维护：`analyze_all` / `analyze_table` / `vacuum_analyze_table` |
-| POST | `/api/db/query` | `db:manage` | 执行单条 SQL（默认只读，最多 500 行、超时 8 秒；`allow_write=true` 时在事务内执行写操作 / DDL，超时 15 秒） |
-| GET | `/api/db/backup` | `db:manage` | 导出整库 JSON 备份（附件下载，所有用户表按外键依赖排序） |
-| POST | `/api/db/restore` | `db:manage` | 从 JSON 备份或 SQL 文件恢复数据（`{content, format}`，上限 64 MB；审计 `db.restore` / `db.restore_failed`） |
+| GET | `/api/db/backup` | `db:manage` | 导出整库 JSON 备份（附件下载，禁止缓存；所有用户表按外键依赖排序，审计 `db.backup`） |
+| POST | `/api/db/restore` | `db:manage` | 从 JSON 备份或 SQL 文件恢复（`{content, format, confirm:true}`，上限 64 MB；需显式确认，恢复前自动备份当前整库到 `data/db_backups`，审计 `db.restore` / `db.restore_failed`） |
 | GET | `/api/play/strm` | `media:read` | 当前用户的 STRM 播放地址列表（含个人播放密钥与资源匹配状态） |
 | POST | `/api/play/key/rotate` | 已登录 | 重置个人 STRM 播放密钥（旧地址立即失效；不改动 `.strm` 文件） |
 | GET | `/api/play/records?limit=` | 已登录 | 播放记录（普通用户仅本人；`player:manage` 管理员可见全部） |
@@ -342,27 +333,21 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **环境变量**：`ALIPAY_APP_ID`、`ALIPAY_APP_PRIVATE_KEY`、`ALIPAY_PUBLIC_KEY`、`ALIPAY_GATEWAY`、`EPAY_GATEWAY`、`EPAY_PID`、`EPAY_KEY`、`PAY_NOTIFY_BASE_URL`、`PAY_MOCK`（默认 `false`）。
 - **注意**：VIP 目前作为用户属性展示（余额 / 到期时间），未改变现有资源权限；如需「仅 VIP 可接收/播放资源」可后续加开关。真实支付宝/易支付需公网 HTTPS 回调地址（本地联调可用沙箱 + 内网穿透，或先只走查单轮询）；生产部署务必核对 `ALIPAY_*`/`EPAY_*` 与 `PAY_NOTIFY_BASE_URL`。
 
-## 数据库管理（PostgreSQL，仅 `db:manage` 管理员）
+## 数据库备份与恢复（PostgreSQL，仅 `db:manage` 管理员）
 
-- **入口**：管理员侧边栏「数据库管理」页（`DbAdminPage`；迁移 `0011_db_admin.sql` 新增权限 `db:manage`，默认仅授予 `admin`；后端实现在 `backend/src/db_admin.rs` 与 `backend/src/routes/db.rs`）。
-- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL）；面板连接池设置了 `application_name=kuki`，能识别并**保护面板自身连接池中的会话**（当前会话与同应用会话都拒绝终止，返回 400），可终止其他外部客户端的会话（`pg_terminate_backend`，前端二次确认）。
-- **数据表**：表列表（schema、表名、行数估算、占用空间）→ 点「浏览数据」或「查看结构」展开：
-  - 「结构」页签：字段（列名 / 数据类型 / 是否可空 / 默认值 / 主键）与索引定义；
-  - 「数据」页签：分页（每页 30 / 50 / 100 行，后端上限 100）、按任意列升 / 降序排序（排序列必须存在于系统表）、任意列模糊搜索（`列::text ILIKE '%关键词%'`）、显示真实 `count(*)` 与总页数；
-  - 「导出 JSON」：按附件下载整表数据（分批 1000 行，最多 20000 行）；
-  - 单表维护：`ANALYZE` 与 `VACUUM (ANALYZE)`。
-- **SQL 终端**：默认只读（仅允许 `SELECT` / `WITH` / `VALUES` / `TABLE`，自动包成子查询限制最多 500 行并 `SET LOCAL statement_timeout = '8000'`）；勾选「允许写操作 / DDL」后可执行 `INSERT` / `UPDATE` / `DELETE` / DDL（事务内执行，超时 15 秒，成功即提交，返回影响行数）；**一次只允许一条语句**（状态机扫描，正确跳过字符串、双引号标识符、dollar-quote、行注释与块注释中的分号）；单条 SQL 最长 20000 字符；页面附「用户表前 20 行 / 各表行数估算 / 活跃会话 / 当前时间与版本」快捷示例。
-- **安全约束**：全部接口要求 `db:manage`；schema / 表 / 列等标识符先经系统表（`pg_class` / `information_schema.columns`）校验存在，再用双引号转义拼接，避免注入；维护动作只接受白名单；导出只读且限量；所有操作写入审计日志（`db.query`、`db.query_failed`、`db.export`、`db.maintenance`、`db.session_terminate`），SQL 摘要截断到 300 字符。
-- **注意**：`VACUUM` / `ANALYZE` 不能在事务中运行，后端直接用连接池 autocommit 执行；终止会话会导致该连接未提交事务回滚，请确认后再操作。
-
-### 备份与恢复（面板 + 命令行）
-
-- **面板**：管理员「数据库管理 → 备份与恢复」页签：
-  - 「下载完整备份（JSON）」：`GET /api/db/backup`，导出所有用户表（按外键依赖排序，含列名与全部行）为一个 JSON 文件（`format: "kuki-backup"`、`version: 1`、`created_at`、`database`、`tables[]`）；文件包含密码哈希、网盘 CK 密文等敏感数据，请妥善保管。
-  - 「上传并恢复」：选择 `.json` 备份或 `.sql` 文件 → 勾选确认 → `POST /api/db/restore`（`{ "content": "...", "format": "auto|json|sql" }`，单次上限 64 MB）。JSON 备份为**覆盖式恢复**：单个事务内按「子表→父表」`DELETE`、再按「父表→子表」用 `jsonb_populate_recordset` 整表回灌（只保留目标库当前存在的列，目标库缺失的表跳过），提交后逐表把自增序列 `setval` 到 `MAX(列)+1`，避免恢复后主键冲突；任一步失败整体回滚。SQL 文件用简单查询协议一次执行多条语句（`pg_dump --clean --if-exists --no-owner --no-privileges --inserts` 导出可用；默认的 `COPY ... FROM stdin` 文本格式不可直接执行，会返回带提示的 400）。
+- **入口**：管理员侧边栏「平台设置 → 备份与恢复」（`DbAdminPage`；迁移 `0011_db_admin.sql` 引入 `db:manage` 权限并默认仅授予 `admin`，迁移 `0023_db_backup_only.sql` 更新权限说明；后端实现在 `backend/src/db_admin.rs` 与 `backend/src/routes/db.rs`）。
+- **功能范围**：仅保留整库 JSON 备份下载与恢复。SQL 终端、表数据浏览/导出、ANALYZE / VACUUM 维护、会话终止、自定义连接设置等高风险管理接口已全部移除（`/api/db/query`、`/api/db/tables*`、`/api/db/sessions*`、`/api/db/maintenance`、`/api/db/connection*` 均返回 404）。
+- **安全措施**：
+  - 仅 `db:manage` 管理员可访问；所有备份/恢复操作写入审计日志（`db.backup`、`db.restore`、`db.restore_failed`），失败原因不包含备份内容；
+  - 备份下载与恢复响应均带 `Cache-Control: no-store, no-cache, must-revalidate, private`、`Pragma: no-cache`、`X-Content-Type-Options: nosniff`，避免浏览器或代理缓存敏感备份；
+  - 恢复请求必须显式传 `confirm=true`（前端勾选确认后还会再次弹出确认框）；服务端在恢复前自动把当前整库备份到 `{DATA_DIR}/db_backups/pre-restore-<时间戳>.json`（目录 0700、文件 0600），再执行恢复；恢复失败也会保留该备份；
+  - 备份文件包含密码哈希、网盘 CK 密文等敏感数据，请妥善保管，不要通过不安全渠道传输。
+- **面板操作**：
+  - 「下载完整备份（JSON）」：`GET /api/db/backup`，导出所有用户表（按外键依赖排序，含列名与全部行）为 JSON 附件；
+  - 「从备份恢复」：支持 `.json` 备份或纯 SQL 文件（`pg_dump --inserts` / `--column-inserts`；默认 `COPY ... FROM stdin` 格式不可用），单次上限 64 MB；JSON 为覆盖式事务恢复（子表→父表清空、父表→子表回灌，保留目标库现有列，恢复后修正自增序列，任一步失败整体回滚）；恢复结果显示格式、表/行数以及恢复前自动备份路径。
 - **命令行**（与面板相同的备份格式，直连 `DATABASE_URL` 或自动探测的本机 PostgreSQL）：
   - `docker compose exec app kuki backup /app/data/backup.json`
-  - `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql` 文件；恢复前会自动执行数据库迁移，空库也能恢复）
+  - `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql` 文件；恢复前会执行数据库迁移并自动备份当前整库到 `{DATA_DIR}/db_backups/`，空库也能恢复）
   - `docker compose exec app kuki help` 查看全部子命令。
 - **自动对接本机已有 PostgreSQL**：
   - 后端：`DATABASE_URL` 留空时按 libpq 约定读取 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、用户 `postgres`、库 `kuki`）；若目标库不存在（SQLSTATE `3D000`），会自动连接维护库 `postgres` / `template1` 执行 `CREATE DATABASE "kuki"` 后重试，**无需手动建库**；启动日志会打印脱敏后的连接目标。
@@ -375,15 +360,14 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **安全边界（重点）**：
   - 自动探测与自动对接**只读取连接信息**，不会停止/重建宿主机上的 PostgreSQL 服务或 Docker 容器，也不会修改或删除服务器上任何已有数据库；
   - 只有目标库（默认 `kuki`，可用 `HOST_PG_DATABASE` / 连接串 / 面板自定义）不存在时，才会连接维护库 `postgres` / `template1` 执行一次 `CREATE DATABASE "目标库"`；`postgres` / `template0` / `template1` 等保留库名被显式拒绝（`can_auto_create_database`），不会尝试创建或写入系统库；
-  - 面板数据库管理的「测试连接」是纯只读探测（`SELECT current_setting(...)`），目标库缺失时也不会创建它（冒烟测试会验证探测后 `pg_database` 中仍不存在该库）；
+  - 旧版面板保存的 `{DATA_DIR}/db_connection.json` 仅作为兼容连接来源读取；界面不再提供连接测试/保存/清除入口。
   - 面板连接到的数据库里只运行面板自己的迁移与业务表；不会对其它库或其它 schema 的表做任何操作。
 - **宿主机是 Docker 版 psql / postgres 容器时**：只要该容器把 5432 映射到宿主机（`docker run -p 5432:5432 postgres` 或 Compose 端口映射），一键脚本会探测到 `127.0.0.1:5432`（并列出检测到的 PostgreSQL 容器供确认），面板容器通过 `host.docker.internal:5432`（Linux 用 `extra_hosts: host-gateway`）对接该数据库；不会操作/重启该容器。若该容器未映射端口，请把 `HOST_PG_HOST` 设为可访问的地址（或让两个 Compose 项目共享网络后填容器名）并使用其真实用户名/密码/库名。
 - **部署文件（`.env` / Compose）**：
   - 分项：`HOST_PG_HOST`、`HOST_PG_PORT`、`HOST_PG_USER`、`HOST_PG_PASSWORD`、`HOST_PG_DATABASE`（任一非空即启用宿主机/外部库模式；`docker-compose.hostdb.yml` 会把这些转成后端识别的 `PG*` 与空 `DATABASE_URL`）；
   - 完整连接串：`HOST_PG_URL=postgres://用户:密码@主机:端口/库名`（优先于分项）；
   - 开关：`USE_HOST_PG=0` 强制内置 postgres 容器；`USE_HOST_PG=1` 强制对接宿主机/外部库；`auto`（默认）探测 `127.0.0.1:5432`；`IGNORE_SAVED_DB=1` 忽略面板保存的自定义连接。
-- **面板「数据库管理 → 连接设置」**：显示当前连接来源（`saved` 面板保存 > `env` `DATABASE_URL` > `pg_env` `PG*` > `default` 默认本机）、目标主机/库/用户、配置文件路径、是否允许自动建库；提供主机 / 端口 / 数据库 / 用户名 / 密码表单与「测试连接」「保存自定义连接（重启后生效）」「清除自定义连接」。保存只写 `{DATA_DIR}/db_connection.json`（Unix 权限 0600；密码只落盘、不回显，接口仅返回 `has_password`），**不会热切换正在使用的连接**，重启面板后生效；重启后若配置不可用，删除该文件或设置 `IGNORE_SAVED_DB=1` 即可恢复。命令行 `kuki backup/restore` 也遵循相同的连接来源顺序。
-- **相关接口**：`GET /api/db/connection`、`POST /api/db/connection/test`、`POST /api/db/connection/save`、`POST /api/db/connection/clear`（均需 `db:manage`；测试与保存/清除都会写审计日志）。
+- **兼容旧版保存的连接配置**：界面已移除自定义连接设置；如存在旧版保存的 `{DATA_DIR}/db_connection.json`（Unix 权限 0600），仍按 `saved` 来源优先读取；可用 `IGNORE_SAVED_DB=1` 忽略它或直接删除该文件。命令行 `kuki backup/restore` 也遵循相同的连接来源顺序。
 
 ## 播放器对接（Emby / Infuse / SenPlayer / Hills / 通用）
 

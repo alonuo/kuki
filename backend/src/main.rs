@@ -308,6 +308,17 @@ async fn cli_restore(file: Option<&String>) -> Result<(), Box<dyn std::error::Er
     let pool = connect_pool(&config).await?;
     // 恢复前先把表结构迁移到最新版本（空库恢复时也能自动建表）
     sqlx::migrate!("./migrations").run(&pool).await?;
+    // 恢复前自动备份当前整库（与面板恢复一致），默认保存到 DATA_DIR/db_backups。
+    let pre_backup = db_admin::create_backup(&pool)
+        .await
+        .map_err(|e| e.user_message().to_string())?;
+    let data_dir = std::path::Path::new(&config.db_config_file)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let pre_path = db_admin::write_backup_file(&data_dir.join("db_backups"), "pre-restore", &pre_backup)
+        .map_err(|e| e.user_message().to_string())?;
+    println!("恢复前自动备份：{}", pre_path.display());
     let outcome = db_admin::restore_with_format(&pool, &content, None)
         .await
         .map_err(|e| e.user_message().to_string())?;

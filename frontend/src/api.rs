@@ -610,89 +610,6 @@ fn db_enc(raw: &str) -> String {
         .unwrap_or_default()
 }
 
-pub async fn db_overview() -> Result<DbOverviewDto, String> {
-    get_json("/api/db/overview").await
-}
-
-pub async fn db_tables() -> Result<Vec<DbTableDto>, String> {
-    get_json("/api/db/tables").await
-}
-
-pub async fn db_table_structure(schema: &str, table: &str) -> Result<DbStructureDto, String> {
-    get_json(&format!(
-        "/api/db/tables/{}/{}/structure",
-        db_enc(schema),
-        db_enc(table)
-    ))
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn db_table_rows(
-    schema: &str,
-    table: &str,
-    page: i64,
-    limit: i64,
-    sort: &str,
-    order: &str,
-    q: &str,
-) -> Result<DbRowsPageDto, String> {
-    let mut url = format!(
-        "/api/db/tables/{}/{}/rows?page={page}&limit={limit}",
-        db_enc(schema),
-        db_enc(table)
-    );
-    if !sort.trim().is_empty() {
-        url.push_str(&format!("&sort={}&order={}", db_enc(sort.trim()), db_enc(order)));
-    }
-    if !q.trim().is_empty() {
-        url.push_str(&format!("&q={}", db_enc(q.trim())));
-    }
-    get_json(&url).await
-}
-
-pub fn db_table_export_url(schema: &str, table: &str) -> String {
-    format!(
-        "/api/db/tables/{}/{}/export",
-        db_enc(schema),
-        db_enc(table)
-    )
-}
-
-pub async fn db_sessions() -> Result<Vec<DbSessionDto>, String> {
-    get_json("/api/db/sessions").await
-}
-
-pub async fn db_terminate_session(pid: i32) -> Result<DbActionResult, String> {
-    send_json(
-        Request::post(&format!("/api/db/sessions/{pid}/terminate")),
-        &serde_json::json!({}),
-    )
-    .await
-}
-
-pub async fn db_maintenance(
-    action: &str,
-    schema: Option<&str>,
-    table: Option<&str>,
-) -> Result<DbActionResult, String> {
-    let mut body = serde_json::json!({ "action": action });
-    if let Some(s) = schema {
-        body["schema"] = serde_json::json!(s);
-    }
-    if let Some(t) = table {
-        body["table"] = serde_json::json!(t);
-    }
-    send_json(Request::post("/api/db/maintenance"), &body).await
-}
-
-pub async fn db_run_query(sql: &str, allow_write: bool) -> Result<DbQueryOutcomeDto, String> {
-    send_json(
-        Request::post("/api/db/query"),
-        &serde_json::json!({ "sql": sql, "allow_write": allow_write }),
-    )
-    .await
-}
 
 pub fn db_backup_url() -> String {
     "/api/db/backup".to_string()
@@ -701,30 +618,11 @@ pub fn db_backup_url() -> String {
 pub async fn db_restore(content: &str, format: &str) -> Result<DbRestoreOutcomeDto, String> {
     send_json(
         Request::post("/api/db/restore"),
-        &serde_json::json!({ "content": content, "format": format }),
+        &serde_json::json!({ "content": content, "format": format, "confirm": true }),
     )
     .await
 }
 
-pub async fn db_connection() -> Result<DbConnectionDto, String> {
-    get_json("/api/db/connection").await
-}
-
-pub async fn db_connection_test(body: &serde_json::Value) -> Result<DbConnTestDto, String> {
-    send_json(Request::post("/api/db/connection/test"), body).await
-}
-
-pub async fn db_connection_save(body: &serde_json::Value) -> Result<DbSimpleResult, String> {
-    send_json(Request::post("/api/db/connection/save"), body).await
-}
-
-pub async fn db_connection_clear() -> Result<DbSimpleResult, String> {
-    send_json(
-        Request::post("/api/db/connection/clear"),
-        &serde_json::json!({}),
-    )
-    .await
-}
 
 // ---------------- 播放器对接 ----------------
 

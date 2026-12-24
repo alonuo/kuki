@@ -511,7 +511,7 @@ fn Shell(me: Me) -> impl IntoView {
                                             })}
                                             {can_db_admin.then(|| view! {
                                                 <button type="button" class=move || admin_nav_class(AdminPage::Db) on:click=move |_| set_admin_page.set(AdminPage::Db)>
-                                                    <span class="nav-ico">"🗄"</span>"数据库管理"
+                                                    <span class="nav-ico">"🗄"</span>"备份与恢复"
                                                 </button>
                                             })}
                                         </div>
@@ -708,8 +708,8 @@ fn Shell(me: Me) -> impl IntoView {
                                             {can_db_admin.then(|| view! {
                                                 <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Db)>
                                                     <span class="module-ico">"🗄"</span>
-                                                    <span class="module-title">"数据库管理"</span>
-                                                    <span class="module-desc">"概览、SQL、备份与恢复"</span>
+                                                    <span class="module-title">"数据库备份与恢复"</span>
+                                                    <span class="module-desc">"整库 JSON 备份下载与恢复（恢复前自动备份）"</span>
                                                 </button>
                                             })}
                                             {can_audit.then(|| view! {

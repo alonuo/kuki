@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Column, Executor, PgPool};
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 
 use crate::error::ApiError;
 
@@ -855,6 +856,29 @@ pub struct BackupFile {
     pub created_at: DateTime<Utc>,
     pub database: String,
     pub tables: Vec<BackupTable>,
+}
+
+/// 将整库备份写入指定目录（权限尽量收紧为 0700/0600），返回文件路径。
+/// 备份包含密码哈希、CK 密文等敏感信息，调用方不得把文件内容写回响应或日志。
+pub fn write_backup_file(dir: &Path, prefix: &str, backup: &BackupFile) -> Result<PathBuf, ApiError> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| ApiError::internal(format!("创建备份目录失败：{e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let filename = format!("{}-{}.json", prefix, Utc::now().timestamp_millis());
+    let path = dir.join(filename);
+    let data = serde_json::to_vec(backup)
+        .map_err(|e| ApiError::internal(format!("序列化备份失败：{e}")))?;
+    std::fs::write(&path, data).map_err(|e| ApiError::internal(format!("写入备份文件失败：{e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(path)
 }
 
 #[derive(Debug, Clone, Serialize)]
