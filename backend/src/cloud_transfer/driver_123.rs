@@ -138,15 +138,41 @@ pub(crate) async fn fetch_123_share_first(
 }
 
 pub(crate) async fn list_123_root(client: &reqwest::Client, token: &str) -> Result<Vec<Value>, ApiError> {
-    let url = format!(
-        "{API_123_B}/file/list/new?driveId=0&limit=100&next=0&orderBy=file_id&orderDirection=desc&parentFileId=0&trashed=false&SearchData=&Page=1&OnlyLookAbnormalFile=0&event=homeListFile&operateType=4&inDirectSpace=false"
-    );
-    let body = request_123(client, reqwest::Method::GET, &url, token, None).await?;
-    Ok(body
-        .pointer("/data/InfoList")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default())
+    const MAX_PAGES: usize = 100;
+    let mut out: Vec<Value> = Vec::new();
+    let mut next = "0".to_string();
+    for page in 1..=MAX_PAGES {
+        let url = format!(
+            "{API_123_B}/file/list/new?driveId=0&limit=100&next={}&orderBy=file_id&orderDirection=desc&parentFileId=0&trashed=false&SearchData=&Page={page}&OnlyLookAbnormalFile=0&event=homeListFile&operateType=4&inDirectSpace=false",
+            url_encode(&next)
+        );
+        let body = request_123(client, reqwest::Method::GET, &url, token, None).await?;
+        let items = body
+            .pointer("/data/InfoList")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let page_len = items.len();
+        out.extend(items);
+        let next_val = body
+            .pointer("/data/Next")
+            .or_else(|| body.pointer("/Data/Next"))
+            .map(value_to_string)
+            .unwrap_or_default();
+        let next_trimmed = next_val.trim();
+        if next_trimmed.is_empty() || next_trimmed == "0" {
+            if page_len >= 100 && next_trimmed.is_empty() {
+                return Err(ApiError::BadGateway(
+                    "123 云盘分页标记缺失，无法确认目录是否完整".to_string(),
+                ));
+            }
+            return Ok(out);
+        }
+        next = next_trimmed.to_string();
+    }
+    Err(ApiError::BadGateway(
+        "123 云盘目录条目超过分页上限（10000 条），已中止以避免误判文件被删除".to_string(),
+    ))
 }
 
 pub(crate) async fn transfer_123(
@@ -174,14 +200,10 @@ pub(crate) async fn transfer_123(
     let file_id_num: i64 = file_id.trim().parse().unwrap_or(0);
 
     let before: HashSet<String> = list_123_root(&client, &token)
-        .await
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|i| i.get("FileId").and_then(value_to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+        .await?
+        .iter()
+        .filter_map(|i| i.get("FileId").and_then(value_to_string))
+        .collect();
 
     // 1) 提交转存任务（分享站「保存到网盘」同款 goapi copy/save）
     let mut payload = json!({
@@ -251,7 +273,7 @@ pub(crate) async fn transfer_123(
     }
 
     // 3) 任务不回报新文件 ID：对根目录做前后差集解析
-    let after = list_123_root(&client, &token).await.unwrap_or_default();
+    let after = list_123_root(&client, &token).await?;
     let mut new_item: Option<Value> = None;
     for item in after {
         let id = item
@@ -354,7 +376,7 @@ pub(crate) async fn play_123(
             "type": 0
         })
     } else {
-        let items = list_123_root(&client, &token).await.unwrap_or_default();
+        let items = list_123_root(&client, &token).await?;
         let found = items
             .into_iter()
             .find(|i| i.get("FileId").and_then(|v| v.as_i64()) == Some(fid));
@@ -410,13 +432,15 @@ pub(crate) async fn delete_123(cookie: &str, file_id: &str) -> Result<(), ApiErr
         .trim()
         .parse()
         .map_err(|_| ApiError::bad_request("123 云盘的文件 ID 必须为数字"))?;
-    let items = list_123_root(&client, &token).await.unwrap_or_default();
+    let items = list_123_root(&client, &token).await?;
     let found = items
         .into_iter()
         .find(|i| i.get("FileId").and_then(|v| v.as_i64()) == Some(fid));
     let Some(item) = found else {
-        // 根目录中已经找不到该文件：视为已删除（幂等）
-        return Ok(());
+        // 找不到目标时不能当成已删除：否则调用方会把清理收据误标为 cleaned
+        return Err(ApiError::BadGateway(
+            "123 云盘根目录未找到要清理的文件（文件可能已被移动/删除，请到 123 网盘确认）".to_string(),
+        ));
     };
     let payload = json!({
         "driveId": 0,

@@ -181,8 +181,17 @@ pub fn has_multiple_statements(sql: &str) -> bool {
             continue;
         }
         if c == b'\'' {
+            // PostgreSQL 转义字符串 E'...' 中反斜杠可转义引号（\'），必须跳过转义后的字符
+            let escape_string = i > 0
+                && matches!(bytes[i - 1], b'E' | b'e')
+                && (i < 2
+                    || !(bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_'));
             i += 1;
             while i < n {
+                if escape_string && bytes[i] == b'\\' {
+                    i = (i + 2).min(n);
+                    continue;
+                }
                 if bytes[i] == b'\'' {
                     if i + 1 < n && bytes[i + 1] == b'\'' {
                         i += 2;
@@ -1065,13 +1074,30 @@ pub async fn restore_backup_json(pool: &PgPool, content: &str) -> Result<Restore
     }
 
     let mut rows_total = 0usize;
+    // 全库恢复语义：清空目标库中所有用户表（排除 _sqlx_migrations），包括备份中不存在的新表，
+    // 避免新表旧数据残留或被外键级联静默清空；删除顺序按当前库外键依赖的逆序（子表先删）。
+    let raw_current: Vec<(String, String)> = sqlx::query_as(
+        "SELECT n.nspname, c.relname \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.relkind IN ('r', 'p') \
+           AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+           AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
+           AND c.relname <> '_sqlx_migrations' \
+         ORDER BY n.nspname, c.relname",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(map_sql_error)?;
+    let current_fks = table_dependency_edges(pool).await?;
+    let ordered_current = order_tables_by_dependency(&raw_current, &current_fks);
+
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '120000'")
         .execute(&mut *tx)
         .await?;
-    // 1) 清空已有数据：按备份逆序（子表先删），避免外键约束冲突
-    for (t, _) in targets.iter().rev() {
-        let qt = qualified(&t.schema, &t.name)?;
+    // 1) 清空目标库全部用户表：按当前库依赖逆序（子表先删），避免外键约束冲突
+    for (schema, table) in ordered_current.iter().rev() {
+        let qt = qualified(schema, table)?;
         sqlx::query(&format!("DELETE FROM {qt}"))
             .execute(&mut *tx)
             .await

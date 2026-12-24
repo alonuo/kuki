@@ -93,6 +93,20 @@ pub async fn list_jobs(pool: &sqlx::PgPool) -> Result<Vec<StrmJob>, ApiError> {
     Ok(rows)
 }
 
+pub async fn list_jobs_by_mount(
+    pool: &sqlx::PgPool,
+    mount_id: i64,
+) -> Result<Vec<StrmJob>, ApiError> {
+    let sql = format!("SELECT {JOB_COLS} FROM strm_jobs WHERE mount_id = $1 ORDER BY id ASC");
+    let rows: Vec<StrmJob> = sqlx::query_as(&sql).bind(mount_id).fetch_all(pool).await?;
+    Ok(rows)
+}
+
+/// 该任务当前是否正在运行。
+pub fn is_job_running(job_id: i64) -> bool {
+    lock_running_set().contains(&job_id)
+}
+
 pub async fn load_job(pool: &sqlx::PgPool, id: i64) -> Result<StrmJob, ApiError> {
     let sql = format!("SELECT {JOB_COLS} FROM strm_jobs WHERE id = $1");
     let row: Option<StrmJob> = sqlx::query_as(&sql).bind(id).fetch_optional(pool).await?;
@@ -192,18 +206,22 @@ struct RemoteFile {
     s3key_flag: String,
 }
 
+/// 扫描远端目录，返回 `(视频文件, 是否完整)`。
+/// `complete=false` 表示触达目录/文件/深度/分页上限，此时调用方不得按“远端已删除”清理旧记录与本地 .strm。
 async fn scan_remote(
     mock: bool,
     provider: &str,
     cookie: &str,
     root_dir: &str,
-) -> Result<Vec<RemoteFile>, ApiError> {
+) -> Result<(Vec<RemoteFile>, bool), ApiError> {
     let mut files: Vec<RemoteFile> = Vec::new();
     let mut queue: Vec<(String, usize)> = vec![(root_dir.to_string(), 0usize)];
     let mut visited: HashSet<String> = HashSet::new();
     let mut dir_count = 0usize;
+    let mut complete = true;
     while let Some((dir, depth)) = queue.pop() {
         if dir_count >= MAX_SCAN_DIRS || files.len() >= MAX_SCAN_FILES {
+            complete = false;
             break;
         }
         if !visited.insert(dir.clone()) {
@@ -213,13 +231,23 @@ async fn scan_remote(
         if !mock {
             throttle_cloud().await;
         }
-        let entries = cloud_driver::list_dir(mock, provider, cookie, &dir).await?;
+        let (entries, dir_complete) =
+            cloud_driver::list_dir_checked(mock, provider, cookie, &dir).await?;
+        if !dir_complete {
+            complete = false;
+        }
         for entry in entries {
             if entry.is_dir {
                 if depth + 1 <= MAX_SCAN_DEPTH {
                     queue.push((entry.id.clone(), depth + 1));
+                } else {
+                    complete = false;
                 }
             } else if is_video_file(&entry.name) {
+                if files.len() >= MAX_SCAN_FILES {
+                    complete = false;
+                    break;
+                }
                 files.push(RemoteFile {
                     id: entry.id.clone(),
                     pickcode: entry.pickcode.clone(),
@@ -231,7 +259,7 @@ async fn scan_remote(
             }
         }
     }
-    Ok(files)
+    Ok((files, complete))
 }
 
 fn stable_hash(s: &str) -> u64 {
@@ -463,7 +491,7 @@ async fn run_sync(
     };
     let cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
 
-    let files = scan_remote(
+    let (files, scan_complete) = scan_remote(
         state.config.cloud_driver_mock,
         &provider,
         &cookie,
@@ -471,6 +499,13 @@ async fn run_sync(
     )
     .await?;
     let scanned = files.len() as i64;
+    if !scan_complete {
+        tracing::warn!(
+            job = %job.name,
+            scanned,
+            "远端扫描达到目录/文件/深度/分页上限：本次不完整，跳过清理旧 .strm 与旧数据库记录"
+        );
+    }
 
     let old_rows: Vec<StrmRecord> = sqlx::query_as(
         "SELECT remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size, media_id FROM strm_files WHERE job_id = $1",
@@ -695,7 +730,7 @@ async fn run_sync(
                         remote_file_id: f.id.clone(),
                         remote_pickcode: f.pickcode.clone(),
                         remote_name: f.name.clone(),
-                        local_rel_path: rel,
+                        local_rel_path: dedupe_rel_path(old.local_rel_path.clone(), &mut used_paths),
                         target_url: old.target_url.clone(),
                         media_type: old.media_type.clone(),
                         tmdb_id: old.tmdb_id,
@@ -748,29 +783,32 @@ async fn run_sync(
     }
 
     // “以新为准”：删除不再存在的旧 .strm（先按旧记录，再扫本地目录兜底清理遗留 .strm）
+    // 仅当远端扫描完整时才清理；若触达扫描上限/分页不完整，保留全部旧文件与旧记录，避免误删。
     let new_paths: HashSet<String> = new_rows.iter().map(|r| r.local_rel_path.clone()).collect();
     let mut removed = 0i64;
-    for old in &old_rows {
-        if new_paths.contains(&old.local_rel_path) {
-            continue;
+    if scan_complete {
+        for old in &old_rows {
+            if new_paths.contains(&old.local_rel_path) {
+                continue;
+            }
+            let abs = root.join(&old.local_rel_path);
+            if tokio::fs::remove_file(&abs).await.is_ok() {
+                removed += 1;
+            }
         }
-        let abs = root.join(&old.local_rel_path);
-        if tokio::fs::remove_file(&abs).await.is_ok() {
-            removed += 1;
+        let mut on_disk: Vec<String> = Vec::new();
+        collect_strm_files(&root, &root, &mut on_disk);
+        for rel in on_disk {
+            if new_paths.contains(&rel) {
+                continue;
+            }
+            let abs = root.join(&rel);
+            if tokio::fs::remove_file(&abs).await.is_ok() {
+                removed += 1;
+            }
         }
+        remove_empty_dirs(&root);
     }
-    let mut on_disk: Vec<String> = Vec::new();
-    collect_strm_files(&root, &root, &mut on_disk);
-    for rel in on_disk {
-        if new_paths.contains(&rel) {
-            continue;
-        }
-        let abs = root.join(&rel);
-        if tokio::fs::remove_file(&abs).await.is_ok() {
-            removed += 1;
-        }
-    }
-    remove_empty_dirs(&root);
 
     let mut tx = state.pool.begin().await?;
     // 原地 upsert（按 job_id + remote_file_id）：保留既有记录 id，避免重新同步后用户的 STRM 播放地址、
@@ -810,30 +848,33 @@ async fn run_sync(
         keep_remote_ids.push(r.remote_file_id.clone());
     }
     // 仅删除本次扫描中已不存在的旧记录（其用户副本收据随之级联清理；用户网盘里的旧副本不会被自动删除）
-    for old in &old_rows {
-        if !keep_remote_ids.iter().any(|id| id == &old.remote_file_id) {
-            let receipt_count: (i64,) = sqlx::query_as(
-                "SELECT count(*) FROM strm_receipts r JOIN strm_files f ON f.id = r.strm_file_id \
+    // 扫描不完整时不删除任何旧记录。
+    if scan_complete {
+        for old in &old_rows {
+            if !keep_remote_ids.iter().any(|id| id == &old.remote_file_id) {
+                let receipt_count: (i64,) = sqlx::query_as(
+                    "SELECT count(*) FROM strm_receipts r JOIN strm_files f ON f.id = r.strm_file_id \
                  WHERE f.job_id = $1 AND f.remote_file_id = $2",
-            )
-            .bind(job.id)
-            .bind(&old.remote_file_id)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap_or((0,));
-            if receipt_count.0 > 0 {
-                tracing::warn!(
-                    job = %job.name,
-                    file = %old.remote_name,
-                    receipts = receipt_count.0,
-                    "旧 STRM 记录被删除：对应用户网盘副本将无法再通过面板清理（未触碰用户/管理员网盘数据）"
-                );
-            }
-            sqlx::query("DELETE FROM strm_files WHERE job_id = $1 AND remote_file_id = $2")
+                )
                 .bind(job.id)
                 .bind(&old.remote_file_id)
-                .execute(&mut *tx)
-                .await?;
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap_or((0,));
+                if receipt_count.0 > 0 {
+                    tracing::warn!(
+                        job = %job.name,
+                        file = %old.remote_name,
+                        receipts = receipt_count.0,
+                        "旧 STRM 记录被删除：对应用户网盘副本将无法再通过面板清理（未触碰用户/管理员网盘数据）"
+                    );
+                }
+                sqlx::query("DELETE FROM strm_files WHERE job_id = $1 AND remote_file_id = $2")
+                    .bind(job.id)
+                    .bind(&old.remote_file_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
     }
     tx.commit().await?;
@@ -870,8 +911,13 @@ async fn run_sync(
         });
     }
 
+    let cleanup_note = if scan_complete {
+        ""
+    } else {
+        "（远端扫描达到上限/不完整，已跳过清理旧文件与旧记录）"
+    };
     let message = format!(
-        "扫描 {scanned} 个视频文件（规则忽略 {skipped} 个，未变化复用 {unchanged} 个）：生成/更新 {generated} 个 strm，TMDB 刮削 {scraped} 个，失败 {failed} 个，清理旧 strm {removed} 个"
+        "扫描 {scanned} 个视频文件（规则忽略 {skipped} 个，未变化复用 {unchanged} 个）：生成/更新 {generated} 个 strm，TMDB 刮削 {scraped} 个，失败 {failed} 个，清理旧 strm {removed} 个{cleanup_note}"
     );
     tracing::info!(job = %job.name, "{message}");
     Ok(RunSummary {
@@ -1113,7 +1159,8 @@ mod tests {
 
     #[tokio::test]
     async fn scan_mock_tree_finds_videos() {
-        let files = scan_remote(true, "115", "", "0").await.unwrap();
+        let (files, complete) = scan_remote(true, "115", "", "0").await.unwrap();
+        assert!(complete);
         assert_eq!(files.len(), 4);
         assert!(files.iter().any(|f| f.id == "f_movie_1" && f.pickcode == "pc_f_movie_1"));
         assert!(files.iter().any(|f| f.name == "三体.S01E01.mp4"));

@@ -163,7 +163,7 @@ pub async fn search_with_lang(
     let resp = apply_auth(client.get(&url).header("Accept", "application/json"), api_key)
         .send()
         .await
-        .map_err(|e| ApiError::BadGateway(format!("请求 TMDB 失败：{e}")))?;
+        .map_err(|e| ApiError::BadGateway(format!("请求 TMDB 失败：{}", e.without_url())))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(ApiError::BadGateway(format!(
@@ -202,7 +202,7 @@ pub async fn detail(
     let resp = apply_auth(client.get(&url).header("Accept", "application/json"), api_key)
         .send()
         .await
-        .map_err(|e| ApiError::BadGateway(format!("请求 TMDB 失败：{e}")))?;
+        .map_err(|e| ApiError::BadGateway(format!("请求 TMDB 失败：{}", e.without_url())))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(ApiError::BadGateway(format!(

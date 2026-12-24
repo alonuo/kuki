@@ -220,6 +220,20 @@ pub async fn delete_mount(
     actor.require("cloud:mount")?;
 
     let existing = load_mount(&state.pool, id).await?;
+    // 级联删除同步任务前，先按任务记录清理其生成的本地 .strm（与「删除任务」一致；不触碰网盘远端文件）
+    let jobs = crate::strm::list_jobs_by_mount(&state.pool, id).await?;
+    let mut removed_local_files = 0i64;
+    if jobs
+        .iter()
+        .any(|job| crate::strm::is_job_running(job.id))
+    {
+        return Err(ApiError::conflict(
+            "该挂载下有同步任务正在运行，请稍后再删除",
+        ));
+    }
+    for job in &jobs {
+        removed_local_files += crate::strm::cleanup_job_files(&state, job).await;
+    }
     sqlx::query("DELETE FROM cloud_mounts WHERE id = $1")
         .bind(id)
         .execute(&state.pool)
@@ -233,13 +247,17 @@ pub async fn delete_mount(
         "mount",
         &id.to_string(),
         &format!(
-            "删除网盘挂载「{}」（仅移除本地挂载记录，不会删除网盘中的任何文件）",
-            existing.name
+            "删除网盘挂载「{}」（移除本地挂载记录并清理其任务的本地 .strm 文件 {} 个，不会删除网盘中的任何文件）",
+            existing.name, removed_local_files
         ),
         &audit::client_ip(&headers),
     )
     .await;
-    Ok(Json(json!({ "ok": true, "remote_untouched": true })))
+    Ok(Json(json!({
+        "ok": true,
+        "remote_untouched": true,
+        "removed_local_files": removed_local_files
+    })))
 }
 
 /// 浏览挂载目录：使用当前管理员自己绑定的对应网盘 CK，只读列出远端目录内容。

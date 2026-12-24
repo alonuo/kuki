@@ -404,14 +404,14 @@ pub async fn public_play(
     }
 
     let row = load_media_row(&state.pool, claims.media_id).await?;
-    let receipt: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT status, remote_file_id, remote_pickcode FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
+    let receipt: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT status, remote_file_id, remote_pickcode, provider FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
     )
     .bind(claims.user_id)
     .bind(claims.media_id)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((status, remote_file_id, remote_pickcode)) = receipt else {
+    let Some((status, remote_file_id, remote_pickcode, receipt_provider)) = receipt else {
         playback::record_play(
             &state.pool,
             claims.user_id,
@@ -431,7 +431,8 @@ pub async fn public_play(
             "未找到对应的转存记录，请先在面板把资源转存到网盘",
         ));
     };
-    if status == "cleaned" || remote_file_id.is_empty() {
+    if status == "cleaned" || remote_file_id.is_empty() || receipt_provider.trim() != row.provider
+    {
         playback::record_play(
             &state.pool,
             claims.user_id,
@@ -442,13 +443,13 @@ pub async fn public_play(
             &row.provider,
             &client,
             "failed",
-            "网盘副本已清理或不存在",
+            "网盘副本已清理、不存在或网盘类型与资源不一致",
             &ip,
             &user_agent,
         )
         .await;
         return Err(ApiError::not_found(
-            "该资源的网盘副本已清理或不存在，请在面板重新转存后再试",
+            "该资源的网盘副本已清理、不存在或网盘类型不一致，请在面板重新转存后再试",
         ));
     }
     let cookie: Option<(String,)> = sqlx::query_as(

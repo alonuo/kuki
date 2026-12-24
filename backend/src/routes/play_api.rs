@@ -545,15 +545,13 @@ pub async fn strm_cleanup(
     if status == "cleaned" || remote_file_id.trim().is_empty() {
         return Err(ApiError::bad_request("你网盘里的该副本已清理或不存在"));
     }
-    // 安全保护之一：副本收据的网盘类型必须与 STRM 记录的网盘一致
-    if let Some(receipt_provider) =
-        playback::find_strm_receipt_provider(&state.pool, actor.id, strm_file_id).await?
-    {
-        if !receipt_provider.trim().is_empty() && receipt_provider != src.provider {
-            return Err(ApiError::bad_request(
-                "副本收据的网盘类型与 STRM 记录不一致，已拒绝清理",
-            ));
-        }
+    // 安全保护之一：副本收据必须存在且网盘类型与 STRM 记录完全一致（缺失/空值也拒绝清理）
+    let receipt_provider =
+        playback::find_strm_receipt_provider(&state.pool, actor.id, strm_file_id).await?;
+    if receipt_provider.as_deref().map(str::trim).unwrap_or("") != src.provider {
+        return Err(ApiError::bad_request(
+            "副本收据的网盘类型与 STRM 记录不一致或缺失，已拒绝清理",
+        ));
     }
     // 安全保护：要删除的必须是用户自己的副本，绝不能等于管理员网盘里的源文件标识
     if !src.remote_file_id.trim().is_empty()

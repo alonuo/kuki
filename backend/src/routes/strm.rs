@@ -262,6 +262,8 @@ pub async fn update_job(
     actor.require("strm:manage")?;
 
     let job = strm::load_job(&state.pool, id).await?;
+    let old_mount_id = job.mount_id;
+    let old_local_dir = job.local_dir.clone();
     let name = match body.name {
         Some(v) => clean_name(&v)?,
         None => job.name,
@@ -271,12 +273,29 @@ pub async fn update_job(
             let _ = mount_info(&state.pool, v).await?;
             v
         }
-        None => job.mount_id,
+        None => old_mount_id,
     };
     let local_dir = match body.local_dir {
         Some(v) => strm::validate_local_dir(&v)?,
-        None => job.local_dir,
+        None => old_local_dir.clone(),
     };
+    if mount_id != old_mount_id || local_dir != old_local_dir {
+        if strm::is_job_running(id) {
+            return Err(ApiError::conflict(
+                "同步任务正在运行，暂不能修改挂载或本地目录",
+            ));
+        }
+        let (file_count,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM strm_files WHERE job_id = $1")
+                .bind(id)
+                .fetch_one(&state.pool)
+                .await?;
+        if file_count > 0 {
+            return Err(ApiError::bad_request(
+                "该同步任务已有 STRM 记录，不能修改挂载或本地目录（会导致本地文件与播放记录/用户副本失配）；请新建任务，或删除任务后再重建",
+            ));
+        }
+    }
     ensure_local_dir_unique(&state.pool, &local_dir, Some(id)).await?;
     let scrape_tmdb = body.scrape_tmdb.unwrap_or(job.scrape_tmdb);
     let schedule_mode = body.schedule_mode.unwrap_or(job.schedule_mode);
@@ -345,6 +364,9 @@ pub async fn delete_job(
 ) -> Result<Json<Value>, ApiError> {
     let actor = auth::require_user(&state, &headers).await?;
     actor.require("strm:manage")?;
+    if strm::is_job_running(id) {
+        return Err(ApiError::conflict("同步任务正在运行，请稍后再删除"));
+    }
 
     let job = strm::load_job(&state.pool, id).await?;
     let removed = strm::cleanup_job_files(&state, &job).await;

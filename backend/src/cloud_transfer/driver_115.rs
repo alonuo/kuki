@@ -91,28 +91,41 @@ pub(crate) async fn get_115_json(
         .map_err(|e| ApiError::BadGateway(format!("解析 115 响应失败：{e}")))
 }
 
-/// 列出 115 本人网盘目录（`cid=0` 为根目录）。
+/// 列出 115 本人网盘目录（`cid=0` 为根目录），自动翻页；超过 10000 条时报错而不是返回不完整列表。
 pub(crate) async fn list_115_dir(
     client: &reqwest::Client,
     cookie: &str,
     cid: &str,
 ) -> Result<Vec<Value>, ApiError> {
-    let url = format!(
-        "https://webapi.115.com/files?aid=1&cid={}&o=user_ptime&asc=0&show_dir=1&limit=100&offset=0&snap=0&natsort=0&record_open_time=1&format=json&fc_mix=0",
-        url_encode(cid)
-    );
-    let body = get_115_json(client, &url, cookie).await?;
-    if !is_state_ok(&body) {
-        return Err(ApiError::BadGateway(format!(
-            "115 读取网盘目录失败：{}",
-            api_message(&body, "未知错误")
-        )));
+    const MAX_PAGES: usize = 100;
+    let mut out: Vec<Value> = Vec::new();
+    for page in 0..MAX_PAGES {
+        let offset = page * 100;
+        let url = format!(
+            "https://webapi.115.com/files?aid=1&cid={}&o=user_ptime&asc=0&show_dir=1&limit=100&offset={offset}&snap=0&natsort=0&record_open_time=1&format=json&fc_mix=0",
+            url_encode(cid)
+        );
+        let body = get_115_json(client, &url, cookie).await?;
+        if !is_state_ok(&body) {
+            return Err(ApiError::BadGateway(format!(
+                "115 读取网盘目录失败：{}",
+                api_message(&body, "未知错误")
+            )));
+        }
+        let items = body
+            .get("data")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let page_len = items.len();
+        out.extend(items);
+        if page_len < 100 {
+            return Ok(out);
+        }
     }
-    Ok(body
-        .get("data")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default())
+    Err(ApiError::BadGateway(
+        "115 目录条目超过分页上限（10000 条），已中止以避免误判文件被删除".to_string(),
+    ))
 }
 
 /// 115 根目录下确保存在名为 `name` 的目录，返回其 cid（115 根目录不能直接放文件）。

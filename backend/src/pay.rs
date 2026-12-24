@@ -348,6 +348,8 @@ pub async fn alipay_precreate(
 pub struct AlipayTradeState {
     pub trade_status: String,
     pub trade_no: String,
+    /// 支付宝返回的订单总金额（元字符串，如 "15.00"），用于查单兜底结算前核对金额
+    pub total_amount: String,
 }
 
 /// 当面付主动查单（用户在二维码页支付后，前端轮询订单时触发）。
@@ -362,6 +364,11 @@ pub async fn alipay_query(cfg: &Config, order_no: &str) -> Result<AlipayTradeSta
             .to_string(),
         trade_no: node
             .get("trade_no")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        total_amount: node
+            .get("total_amount")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
@@ -600,21 +607,11 @@ pub async fn settle_order(
         tx.commit().await?;
         return Ok(order);
     }
-    if order.status != "pending" {
-        return Err(ApiError::bad_request("订单已关闭，无法完成支付"));
+    if order.status != "pending" && order.status != "closed" {
+        return Err(ApiError::bad_request("订单状态不允许结算"));
     }
     if !channel_ok.contains(&order.channel.as_str()) {
         return Err(ApiError::bad_request("订单支付渠道不匹配"));
-    }
-    if Utc::now() > order.expires_at + ChronoDuration::minutes(ORDER_GRACE_MINUTES) {
-        sqlx::query(
-            "UPDATE pay_orders SET status = 'closed', updated_at = now() WHERE order_no = $1 AND status = 'pending'",
-        )
-        .bind(order_no)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        return Err(ApiError::bad_request("订单已过期关闭"));
     }
 
     if order.kind == "vip" {
@@ -970,22 +967,21 @@ pub async fn refresh_order(state: &AppState, order: PayOrder) -> Result<PayOrder
     if order.status != "pending" {
         return Ok(order);
     }
-    if Utc::now() > order.expires_at + ChronoDuration::minutes(ORDER_GRACE_MINUTES) {
-        sqlx::query(
-            "UPDATE pay_orders SET status = 'closed', updated_at = now() WHERE order_no = $1 AND status = 'pending'",
-        )
-        .bind(&order.order_no)
-        .execute(&state.pool)
-        .await?;
-        return load_order_by_no(&state.pool, &order.order_no).await;
-    }
-    if order.channel == CHANNEL_ALIPAY {
-        if !state.config.alipay_configured() {
-            return Ok(order);
-        }
+    // 先向支付宝查单确认是否已支付（即使超过宽限期也先查，防止漏掉已付款订单）
+    if order.channel == CHANNEL_ALIPAY && state.config.alipay_configured() {
         match alipay_query(&state.config, &order.order_no).await {
             Ok(st) => {
                 if st.trade_status == "TRADE_SUCCESS" || st.trade_status == "TRADE_FINISHED" {
+                    let paid_cents = yuan_to_cents(&st.total_amount);
+                    if paid_cents != Some(order.amount_cents) {
+                        tracing::warn!(
+                            order_no = %order.order_no,
+                            expected_cents = order.amount_cents,
+                            actual_cents = ?paid_cents,
+                            "支付宝查单金额与订单不一致，拒绝自动结算"
+                        );
+                        return Ok(order);
+                    }
                     return settle_order(
                         &state.pool,
                         &order.order_no,
@@ -1003,14 +999,21 @@ pub async fn refresh_order(state: &AppState, order: PayOrder) -> Result<PayOrder
                     .await?;
                     return load_order_by_no(&state.pool, &order.order_no).await;
                 }
-                Ok(order)
             }
-            // 查单失败（例如用户尚未扫码：交易不存在）按待支付处理
-            Err(_) => Ok(order),
+            // 查单失败（例如用户尚未扫码：交易不存在）按待支付/过期判断处理
+            Err(_) => {}
         }
-    } else {
-        Ok(order)
     }
+    if Utc::now() > order.expires_at + ChronoDuration::minutes(ORDER_GRACE_MINUTES) {
+        sqlx::query(
+            "UPDATE pay_orders SET status = 'closed', updated_at = now() WHERE order_no = $1 AND status = 'pending'",
+        )
+        .bind(&order.order_no)
+        .execute(&state.pool)
+        .await?;
+        return load_order_by_no(&state.pool, &order.order_no).await;
+    }
+    Ok(order)
 }
 
 // ============================ 异步通知处理 ============================

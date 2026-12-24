@@ -320,12 +320,16 @@ impl Config {
             env_non_empty("PGPASSWORD"),
             env_non_empty("PGDATABASE"),
         )?;
-        let app_env = env::var("APP_ENV").unwrap_or_else(|_| "development".into());
+        let app_env = env::var("APP_ENV")
+            .unwrap_or_else(|_| "development".into())
+            .trim()
+            .to_ascii_lowercase();
         let port = env::var("PORT")
             .ok()
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(3000);
-        let is_prod = app_env == "production";
+        // 仅显式 development / dev / test 视为开发测试；其余（含 prod / production / 拼写变体 / 未识别值）一律按生产处理
+        let is_prod = !matches!(app_env.as_str(), "development" | "dev" | "test");
         let cookie_secure = env_bool("COOKIE_SECURE").unwrap_or(is_prod);
 
         let frontend_dist = env::var("FRONTEND_DIST").unwrap_or_else(|_| "frontend/dist".into());
@@ -434,8 +438,8 @@ impl Config {
             _ => None,
         };
 
-        // 配置了 SMTP 时默认不在响应里回显重置令牌（开发/测试未配 SMTP 时默认回显，便于本地调试）
-        let expose_reset_token = env_bool("EXPOSE_RESET_TOKEN").unwrap_or(!is_prod && smtp.is_none());
+        // 默认绝不自动回显重置令牌；开发调试需显式设置 EXPOSE_RESET_TOKEN=true
+        let expose_reset_token = env_bool("EXPOSE_RESET_TOKEN").unwrap_or(false);
 
         let app_base_url = env::var("APP_BASE_URL")
             .ok()

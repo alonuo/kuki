@@ -103,14 +103,14 @@ pub async fn play_media(
     actor.require("media:read")?;
 
     let row = load_media_row(&state.pool, id).await?;
-    let receipt: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT status, remote_file_id, remote_pickcode FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
+    let receipt: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT status, remote_file_id, remote_pickcode, provider FROM user_media_receipts WHERE user_id = $1 AND media_id = $2",
     )
     .bind(actor.id)
     .bind(id)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((status, remote_file_id, remote_pickcode)) = receipt else {
+    let Some((status, remote_file_id, remote_pickcode, receipt_provider)) = receipt else {
         return Err(ApiError::bad_request(
             "请先将资源“转存到网盘”，再获取播放直链",
         ));
@@ -118,6 +118,11 @@ pub async fn play_media(
     if status == "cleaned" {
         return Err(ApiError::bad_request(
             "该资源已清理，请先重新转存到网盘再播放",
+        ));
+    }
+    if receipt_provider.trim() != row.provider {
+        return Err(ApiError::bad_request(
+            "该资源的转存记录网盘类型与当前资源不一致，请先重新转存到网盘再播放",
         ));
     }
     if remote_file_id.is_empty() {

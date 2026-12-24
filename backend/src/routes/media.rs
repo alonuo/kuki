@@ -426,7 +426,12 @@ pub async fn receive_media(
     sqlx::query(
         "INSERT INTO user_media_receipts (user_id, media_id, status) VALUES ($1, $2, 'received') \
          ON CONFLICT (user_id, media_id) DO UPDATE SET \
-             status = 'received', received_at = now(), watched_at = NULL, cleaned_at = NULL, updated_at = now()",
+             status = 'received', received_at = now(), watched_at = NULL, cleaned_at = NULL, updated_at = now(), \
+             provider = CASE WHEN user_media_receipts.status = 'cleaned' THEN '' ELSE user_media_receipts.provider END, \
+             remote_file_id = CASE WHEN user_media_receipts.status = 'cleaned' THEN '' ELSE user_media_receipts.remote_file_id END, \
+             remote_name = CASE WHEN user_media_receipts.status = 'cleaned' THEN '' ELSE user_media_receipts.remote_name END, \
+             remote_pickcode = CASE WHEN user_media_receipts.status = 'cleaned' THEN '' ELSE user_media_receipts.remote_pickcode END, \
+             transferred_at = CASE WHEN user_media_receipts.status = 'cleaned' THEN NULL ELSE user_media_receipts.transferred_at END",
     )
     .bind(actor.id)
     .bind(id)

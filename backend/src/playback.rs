@@ -587,7 +587,7 @@ pub async fn prewarm_job_shares(
 }
 
 /// 原子抢占某条 STRM 记录的「创建分享」权：只有抢占成功（返回 true）的请求才调用网盘分享接口，
-/// 避免并发播放或预热重复创建管理员分享。抢占成功会把状态置为 pending 并设 15 秒租约。
+/// 避免并发播放/预热重复创建管理员分享。抢占成功会把状态置为 pending 并设 60 秒租约（> HTTP 超时 20 秒）。
 pub async fn claim_strm_share(
     pool: &PgPool,
     strm_file_id: i64,
@@ -595,8 +595,8 @@ pub async fn claim_strm_share(
 ) -> Result<bool, ApiError> {
     let res = sqlx::query(
         "UPDATE strm_files SET share_state = 'pending', share_error = '', share_checked_at = now(), \
-         share_next_retry_at = now() + make_interval(secs => 15) \
-         WHERE id = $1 AND share_url = '' AND ( \
+         share_next_retry_at = now() + make_interval(secs => 60) \
+         WHERE id = $1 AND (share_url = '' OR share_state = 'failed') AND ( \
              (share_state IN ('none', 'failed') AND ($2 OR share_next_retry_at IS NULL OR share_next_retry_at <= now())) \
              OR (share_state = 'pending' AND share_next_retry_at IS NOT NULL AND share_next_retry_at <= now()) \
          )",
