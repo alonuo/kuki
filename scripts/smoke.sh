@@ -727,10 +727,11 @@ sr=$(post_json "$ADMIN_JAR" POST /api/db/restore "$SQL_PAYLOAD")
 expect_eq "$(echo "$sr" | jq -r .format)" "sql" "sql file restore executes statements"
 bk_after_sql=$(api "$ADMIN_JAR" GET /api/db/backup)
 expect_eq "$(echo "$bk_after_sql" | jq -r '[.tables[] | select(.name=="db_sql_restore_tmp")][0].rows[0].note')" "from-sql" "sql restore created table and row"
-RESTORE_SQL_ROLLBACK=$(jq -n --rawfile b "$TMP_BAK/api-backup.json" '{content:$b,format:"json",confirm:true}')
-post_json "$ADMIN_JAR" POST /api/db/restore "$RESTORE_SQL_ROLLBACK" >/dev/null
+DROP_SQL_PAYLOAD=$(jq -n --arg s "DROP TABLE public.db_sql_restore_tmp;" '{content:$s,format:"sql",confirm:true}')
+drop_rs=$(post_json "$ADMIN_JAR" POST /api/db/restore "$DROP_SQL_PAYLOAD")
+expect_eq "$(echo "$drop_rs" | jq -r .ok)" "true" "sql restore can run drop statement"
 bk_final=$(api "$ADMIN_JAR" GET /api/db/backup)
-expect_eq "$(echo "$bk_final" | jq -r '[.tables[] | select(.name=="db_sql_restore_tmp")] | length')" "0" "json restore removes sql test table"
+expect_eq "$(echo "$bk_final" | jq -r '[.tables[] | select(.name=="db_sql_restore_tmp")] | length')" "0" "sql restore drops sql test table"
 # 最终恢复已覆盖 audit_logs：回补 db.backup / db.restore / db.restore_failed 审计事件
 code=$(status_code "$ADMIN_JAR" POST /api/db/restore '{"content":"{not-json","format":"json","confirm":true}')
 expect_eq "$code" "400" "invalid json backup rejected after final restore"
