@@ -35,8 +35,8 @@ services:
       PORT: "3000"  # 容器内监听端口
       FRONTEND_DIST: /app/dist  # 前端产物路径
       DATA_DIR: /app/data  # 应用数据
-      STRM_ROOT_DIR: /app/strm_library  # STRM / TMDB 刮削存放路径
+      STRM_ROOT_DIR: /app/strm  # STRM / TMDB 刮削存放路径
     volumes:
       - ./data:/app/data  # 应用数据（CK 加密密钥等）
-      - ./strm:/app/strm_library  # STRM/TMDB 刮削文件（.strm/.nfo/poster.jpg）
+      - ./strm:/app/strm  # STRM/TMDB 刮削文件（.strm/.nfo/poster.jpg）
       # Linux 首次启动如遇权限拒绝：sudo chown -R 10001:10001 ./data ./strm

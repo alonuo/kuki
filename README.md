@@ -100,7 +100,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **`.env` 同时被 Compose 用于变量替换**：`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`、`APP_PORT`、以及面板的全部环境变量（`ADMIN_*`、`CK_ENCRYPTION_KEY`、`TMDB_API_KEY`、`ALIPAY_*`、`EPAY_*` 等）；`DATABASE_URL` 由 Compose 固定拼成 `postgres://…@db:5432/…`，无需手改。
 - **镜像**：`docker-compose.yml` 直接使用 `ghcr.io/alonuo/kuki:latest`；首次发布后请到 GitHub 仓库的 Packages 页面把 `kuki` 包设为 Public（否则需 `docker login ghcr.io` 才能拉取）。不拉镜像直接本地构建用 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh`；预构建镜像目前只发布 `linux/amd64`，ARM 服务器请用 `KUKI_SKIP_PULL=1` 本地构建（脚本会构建同一个镜像 tag）。
 - **`APP_ENV=production`**（未设置时的默认值；`.env.example` 也已改为 `production`，安全默认）时禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`（会启动失败），并默认开启 `COOKIE_SECURE`；正式 HTTPS 部署请把 `APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。`CK_ENCRYPTION_KEY` 留空也可用（自动生成密钥文件，见下方「先部署、后填 key」）。
-- **STRM 媒体库与 TMDB 刮削落盘**：Compose 将宿主机 `./strm` 挂载到容器 `/app/strm_library`；`.strm`、`movie.nfo` / `tvshow.nfo`、`poster.jpg` 以及按标题/年份生成的目录名都在 `./strm` 下；Emby / Jellyfin 只需挂载同一个 `./strm` 目录（只读即可）扫描。**TMDB 刮削到的标题 / 年份 / tmdbid / 简介不会写入数据库**，`strm_files` 仅保留同步索引、直链与分享/收据关联，观看记录与 IP 保存在数据库 `play_records`。Linux 首次启动如遇权限拒绝：`sudo chown -R 10001:10001 ./data ./strm`。
+- **STRM 媒体库与 TMDB 刮削落盘**：Compose 将宿主机 `./strm` 挂载到容器 `/app/strm`；`.strm`、`movie.nfo` / `tvshow.nfo`、`poster.jpg` 以及按标题/年份生成的目录名都在 `./strm` 下；Emby / Jellyfin 只需挂载同一个 `./strm` 目录（只读即可）扫描。**TMDB 刮削到的标题 / 年份 / tmdbid / 简介不会写入数据库**，`strm_files` 仅保留同步索引、直链与分享/收据关联，观看记录与 IP 保存在数据库 `play_records`。Linux 首次启动如遇权限拒绝：`sudo chown -R 10001:10001 ./data ./strm`。
 - **数据持久化与升级**：数据库在 `./pgdata`，应用数据在 `./data`（含 `ck_encryption_key`，请妥善备份）；`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh` 本地重建），启动时会自动执行新数据库迁移。只有手动删除 `./pgdata` / `./data` 才会清空对应数据。
 - **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行在容器内执行：`docker compose exec app kuki backup /app/data/backup.json` 与 `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql`）。
 - **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS。审计与登录限流默认按 TCP 对端地址识别客户端；若面板前有可信反向代理，请在 `.env` 设置 `TRUST_PROXY_HEADERS=true`（并确保代理覆盖客户端传来的 `X-Forwarded-For`）。
@@ -130,7 +130,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | `CK_ENCRYPTION_KEY_FILE` | 空 | 可选：自定义 CK 加密密钥文件路径（默认 `DATA_DIR/ck_encryption_key`） |
 | `TMDB_API_KEY` | 空 | TMDB API Key（v3 key 或 v4 Read Access Token）；配置后管理员才能使用 TMDB 刮削 |
 | `CLOUD_DRIVER_MOCK` | `false` | 仅开发/测试：网盘挂载浏览返回内置演示目录树；`APP_ENV=production` 时启用会启动失败 |
-| `STRM_ROOT_DIR` | `./strm_library` | 本地 STRM 媒体库根目录（Docker Compose 下固定 `/app/strm_library` 并挂载 `./strm`）；每个同步任务在自己的子目录下生成 `.strm` / `.nfo` / `poster.jpg`，TMDB 刮削元数据只落盘不入库；用户播放记录与 IP 写入数据库 `play_records` |
+| `STRM_ROOT_DIR` | `./strm_library` | 本地 STRM 媒体库根目录（Docker Compose 下固定 `/app/strm` 并挂载 `./strm`）；每个同步任务在自己的子目录下生成 `.strm` / `.nfo` / `poster.jpg`，TMDB 刮削元数据只落盘不入库；用户播放记录与 IP 写入数据库 `play_records` |
 | `LOGIN_RATE_LIMIT_MAX` | `5` | 同一 IP 在窗口内允许的失败登录次数上限（1-100），超过返回 429 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECS` | `600` | 登录限流统计窗口（秒，10-86400） |
 | `TRUST_PROXY_HEADERS` | 开发/测试 `true`，生产 `false` | 是否采信 `X-Forwarded-For` 第一段作为客户端 IP（审计/限流）；默认使用 TCP 对端地址。仅当面板位于可信反向代理之后才在生产开启 |
