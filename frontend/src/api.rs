@@ -806,3 +806,43 @@ pub async fn strm_cleanup(strm_file_id: i64) -> Result<serde_json::Value, String
     )
     .await
 }
+
+// ---------------- 云端整理 / 归档 ----------------
+
+pub async fn list_archive_jobs() -> Result<Vec<ArchiveJobDto>, String> {
+    get_json("/api/archive/jobs").await
+}
+
+pub async fn create_archive_job(body: &serde_json::Value) -> Result<ArchiveJobDto, String> {
+    send_json(Request::post("/api/archive/jobs"), body).await
+}
+
+pub async fn update_archive_job(
+    id: i64,
+    body: &serde_json::Value,
+) -> Result<ArchiveJobDto, String> {
+    send_json(Request::put(&format!("/api/archive/jobs/{id}")), body).await
+}
+
+pub async fn delete_archive_job(id: i64) -> Result<(), String> {
+    ok_unit(
+        send_empty::<serde_json::Value>(Request::delete(&format!("/api/archive/jobs/{id}")))
+            .await,
+    )
+}
+
+pub async fn preview_archive_job(id: i64) -> Result<ArchiveRunDto, String> {
+    send_json(
+        Request::post(&format!("/api/archive/jobs/{id}/preview")),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn run_archive_job(id: i64, dry_run: bool) -> Result<ArchiveRunDto, String> {
+    send_json(
+        Request::post(&format!("/api/archive/jobs/{id}/run")),
+        &serde_json::json!({ "dry_run": dry_run }),
+    )
+    .await
+}

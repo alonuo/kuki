@@ -188,6 +188,130 @@ pub(crate) async fn ensure_115_folder(
         .ok_or_else(|| ApiError::BadGateway("115 创建目录未返回目录 ID".to_string()))
 }
 
+fn folder_cid_named(items: &[Value], name: &str) -> Option<String> {
+    items.iter().find_map(|item| {
+        let fid = item.get("fid").and_then(value_to_string).unwrap_or_default();
+        let is_file = !fid.is_empty() && fid != "0";
+        if is_file || item.get("n").and_then(value_to_string).as_deref() != Some(name) {
+            return None;
+        }
+        item.get("cid")
+            .and_then(value_to_string)
+            .filter(|s| !s.is_empty() && s != "0")
+    })
+}
+
+async fn post_115_form(
+    client: &reqwest::Client,
+    cookie: &str,
+    url: &str,
+    form: String,
+) -> Result<Value, ApiError> {
+    let resp = client
+        .post(url)
+        .header("Cookie", cookie)
+        .header("User-Agent", UA_115)
+        .header("Accept", "application/json;charset=UTF-8")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form)
+        .send()
+        .await
+        .map_err(|e| ApiError::BadGateway(format!("请求 115 接口失败：{e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ApiError::BadGateway(format!(
+            "115 接口返回 HTTP {}（Cookie 可能已失效）",
+            status.as_u16()
+        )));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| ApiError::BadGateway(format!("解析 115 响应失败：{e}")))?;
+    if !is_state_ok(&body) {
+        return Err(ApiError::BadGateway(format!(
+            "115 操作失败：{}",
+            api_message(&body, "未知错误")
+        )));
+    }
+    Ok(body)
+}
+
+/// 在任意 115 父目录下确保子目录存在，返回子目录 cid。
+pub(crate) async fn ensure_115_folder_in(
+    client: &reqwest::Client,
+    cookie: &str,
+    parent: &str,
+    name: &str,
+) -> Result<String, ApiError> {
+    let parent = if parent.trim().is_empty() { "0" } else { parent.trim() };
+    if let Ok(items) = list_115_dir(client, cookie, parent).await {
+        if let Some(cid) = folder_cid_named(&items, name) {
+            return Ok(cid);
+        }
+    }
+    let form = format!(
+        "pid={}&cname={}",
+        url_encode(parent),
+        url_encode(name)
+    );
+    let body = post_115_form(client, cookie, "https://webapi.115.com/files/add", form).await?;
+    if let Some(cid) = body
+        .get("cid")
+        .and_then(value_to_string)
+        .filter(|s| !s.is_empty() && s != "0")
+        .or_else(|| {
+            body.pointer("/data/cid")
+                .and_then(value_to_string)
+                .filter(|s| !s.is_empty() && s != "0")
+        })
+        .or_else(|| {
+            body.pointer("/data/cid/cid")
+                .and_then(value_to_string)
+                .filter(|s| !s.is_empty() && s != "0")
+        })
+    {
+        return Ok(cid);
+    }
+    let items = list_115_dir(client, cookie, parent).await?;
+    folder_cid_named(&items, name)
+        .ok_or_else(|| ApiError::BadGateway("115 创建目录后未能在父目录中确认该目录".to_string()))
+}
+
+pub(crate) async fn rename_115_file(
+    client: &reqwest::Client,
+    cookie: &str,
+    file_id: &str,
+    new_name: &str,
+) -> Result<(), ApiError> {
+    let form = format!(
+        "fid={}&file_name={}&files_new_name[{}]={}",
+        url_encode(file_id),
+        url_encode(new_name),
+        url_encode(file_id),
+        url_encode(new_name)
+    );
+    post_115_form(client, cookie, "https://webapi.115.com/files/batch_rename", form)
+        .await
+        .map(|_| ())
+}
+
+pub(crate) async fn move_115_file(
+    client: &reqwest::Client,
+    cookie: &str,
+    file_id: &str,
+    dest_dir: &str,
+) -> Result<(), ApiError> {
+    let form = format!(
+        "pid={}&fid[0]={}",
+        url_encode(dest_dir),
+        url_encode(file_id)
+    );
+    post_115_form(client, cookie, "https://webapi.115.com/files/move", form)
+        .await
+        .map(|_| ())
+}
+
 pub(crate) fn file_ids_115(items: &[Value]) -> HashSet<String> {
     items
         .iter()

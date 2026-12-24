@@ -8,6 +8,7 @@ use crate::{
     player_page::{PlayerAdminPage, PlayersPage},
     db_page::DbAdminPage,
     settings_page::SettingsPage,
+    archive_page::ArchivePage,
     pages::{CloudPage, MediaAdminPage, MediaPage},
     types::*,
 };
@@ -299,6 +300,7 @@ enum AdminPage {
     Media,
     Mount,
     Strm,
+    Archive,
     PlayerAdmin,
     Pay,
     Db,
@@ -463,6 +465,11 @@ fn Shell(me: Me) -> impl IntoView {
                                             {can_strm.then(|| view! {
                                                 <button type="button" class=move || admin_nav_class(AdminPage::Strm) on:click=move |_| set_admin_page.set(AdminPage::Strm)>
                                                     <span class="nav-ico">"🧩"</span>"STRM 同步"
+                                                </button>
+                                            })}
+                                            {can_strm.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Archive) on:click=move |_| set_admin_page.set(AdminPage::Archive)>
+                                                    <span class="nav-ico">"📦"</span>"云端整理"
                                                 </button>
                                             })}
                                             {can_player_admin.then(|| view! {
@@ -670,6 +677,13 @@ fn Shell(me: Me) -> impl IntoView {
                                                     <span class="module-desc">"定时/实时同步、刮削与清理"</span>
                                                 </button>
                                             })}
+                                            {can_strm.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Archive)>
+                                                    <span class="module-ico">"📦"</span>
+                                                    <span class="module-title">"云端整理 / 归档"</span>
+                                                    <span class="module-desc">"预览后重命名/移动网盘视频并联动 STRM"</span>
+                                                </button>
+                                            })}
                                             {can_player_admin.then(|| view! {
                                                 <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::PlayerAdmin)>
                                                     <span class="module-ico">"🎛"</span>
@@ -714,6 +728,7 @@ fn Shell(me: Me) -> impl IntoView {
                             AdminPage::Media if can_media_admin => view! { <MediaAdminPage/> }.into_view(),
                             AdminPage::Mount if can_mount => view! { <MountPage/> }.into_view(),
                             AdminPage::Strm if can_strm => view! { <StrmPage/> }.into_view(),
+                            AdminPage::Archive if can_strm => view! { <ArchivePage/> }.into_view(),
                             AdminPage::PlayerAdmin if can_player_admin => view! { <PlayerAdminPage/> }.into_view(),
                             AdminPage::Pay if can_pay_admin => view! { <PayAdminPage/> }.into_view(),
                             AdminPage::Settings if can_settings => view! { <SettingsPage/> }.into_view(),

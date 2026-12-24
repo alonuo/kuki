@@ -381,6 +381,39 @@ if [ -d "$STRM_LOCAL" ]; then
 fi
 expect_eq "$(api "$ADMIN_JAR" GET /api/strm/jobs | jq -r 'length')" "0" "strm job list empty after deletion"
 
+# 14d-2b. 云端整理 / 归档（mock 驱动：只重命名/移动，不删除；默认运行即预览）
+code=$(status_code "$ALICE_JAR" GET /api/archive/jobs)
+expect_eq "$code" "403" "regular user cannot manage archive jobs"
+bad_archive=$(printf '{"name":"坏整理","mount_id":%s,"source_dir":"d_movies","dest_dir":"d_movies"}' "$MOUNT_ID")
+code=$(status_code "$ADMIN_JAR" POST /api/archive/jobs "$bad_archive")
+expect_eq "$code" "400" "archive job rejects same source and dest"
+code=$(status_code "$ADMIN_JAR" POST /api/archive/jobs '{"name":"坏挂载","mount_id":999999,"source_dir":"d_movies","dest_dir":"0"}')
+expect_eq "$code" "400" "archive job rejects missing mount"
+archive_body=$(printf '{"name":"电影云端整理","mount_id":%s,"source_dir":"d_movies","dest_dir":"0","enabled":true}' "$MOUNT_ID")
+archive_job=$(post_json "$ADMIN_JAR" POST /api/archive/jobs "$archive_body")
+ARCHIVE_ID=$(echo "$archive_job" | jq -r .id)
+expect_eq "$(echo "$archive_job" | jq -r .source_dir)" "d_movies" "admin creates archive job"
+archive_prev=$(post_json "$ADMIN_JAR" POST "/api/archive/jobs/$ARCHIVE_ID/preview" '{}')
+expect_eq "$(echo "$archive_prev" | jq -r .dry_run)" "true" "archive preview is dry-run"
+expect_eq "$(echo "$archive_prev" | jq -r .total)" "2" "archive preview scans 2 mock videos"
+expect_eq "$(echo "$archive_prev" | jq -r '.items | length')" "2" "archive preview returns plan items"
+expect_eq "$(echo "$archive_prev" | jq -r .items[0].status)" "planned" "archive preview items are planned"
+expect_eq "$(echo "$archive_prev" | jq -r '.items[0].target_name | endswith(".mkv")')" "true" "archive plan keeps video extension"
+archive_run=$(post_json "$ADMIN_JAR" POST "/api/archive/jobs/$ARCHIVE_ID/run" '{"dry_run":false}')
+expect_eq "$(echo "$archive_run" | jq -r .moved)" "2" "mock archive execution moved 2 items"
+expect_eq "$(echo "$archive_run" | jq -r .failed)" "0" "mock archive execution has no failure"
+expect_eq "$(api "$ADMIN_JAR" GET /api/archive/jobs | jq -r '.[0].last_status')" "ok" "archive job records last status"
+archive_default=$(post_json "$ADMIN_JAR" POST "/api/archive/jobs/$ARCHIVE_ID/run" '{}')
+expect_eq "$(echo "$archive_default" | jq -r .dry_run)" "true" "archive run defaults to preview"
+archive_disabled=$(printf '{"name":"电影云端整理（停用）","mount_id":%s,"source_dir":"d_movies","dest_dir":"0","enabled":false}' "$MOUNT_ID")
+archive_upd=$(post_json "$ADMIN_JAR" PUT "/api/archive/jobs/$ARCHIVE_ID" "$archive_disabled")
+expect_eq "$(echo "$archive_upd" | jq -r .enabled)" "false" "admin disables archive job"
+code=$(status_code "$ADMIN_JAR" POST "/api/archive/jobs/$ARCHIVE_ID/run" '{"dry_run":false}')
+expect_eq "$code" "400" "disabled archive job cannot execute"
+archive_del=$(api "$ADMIN_JAR" DELETE "/api/archive/jobs/$ARCHIVE_ID")
+expect_eq "$(echo "$archive_del" | jq -r .ok)" "true" "admin deletes archive job"
+expect_eq "$(api "$ADMIN_JAR" GET /api/archive/jobs | jq -r 'length')" "0" "archive job list empty after deletion"
+
 # 14d-3. 刮削规则与命名模板（mock 驱动：开启刮削时生成确定性演示刮削结果，不请求 TMDB）
 SCRAPE_LOCAL="${STRM_ROOT_DIR:-strm_library}/scrape"
 rm -rf "$SCRAPE_LOCAL"

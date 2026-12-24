@@ -275,6 +275,110 @@ pub async fn delete_file(
     }
 }
 
+// ============================ 云端整理（建目录 / 重命名 / 移动） ============================
+
+fn ensure_target_ready(provider: &str, value: &str, label: &str) -> Result<String, ApiError> {
+    let provider = cloud::validate_provider(provider)?;
+    let v = value.trim();
+    if v.is_empty() {
+        return Err(ApiError::bad_request(format!("{label}不能为空")));
+    }
+    Ok(provider.to_string())
+}
+
+/// 在指定父目录下确保存在名为 `name` 的子目录，返回目录 ID。
+/// 只创建/复用目录；不会删除或覆盖任何已有文件。
+pub async fn ensure_cloud_folder(
+    mock_driver: bool,
+    provider: &str,
+    cookie: &str,
+    parent_id: &str,
+    name: &str,
+) -> Result<String, ApiError> {
+    let provider = ensure_target_ready(provider, name, "目录名称")?;
+    let name = name.trim();
+    if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err(ApiError::bad_request("目录名称不能包含路径分隔符"));
+    }
+    let parent = if parent_id.trim().is_empty() { "0" } else { parent_id.trim() };
+    if mock_driver {
+        return Ok(format!(
+            "mock-dir-{}-{}",
+            provider,
+            short_hash(&format!("{provider}|{parent}|{name}"))
+        ));
+    }
+    match provider.as_str() {
+        "115" => {
+            let client = http_client()?;
+            ensure_115_folder_in(&client, cookie, parent, name).await
+        }
+        "123" => {
+            let client = http_client()?;
+            let token = token_123(cookie)?;
+            ensure_123_folder_in(&client, &token, parent, name).await
+        }
+        _ => Err(ApiError::bad_request("不支持的网盘类型")),
+    }
+}
+
+/// 重命名网盘中的单个文件。失败时源文件及其原名称保持不变。
+pub async fn rename_cloud_file(
+    mock_driver: bool,
+    provider: &str,
+    cookie: &str,
+    file_id: &str,
+    new_name: &str,
+) -> Result<(), ApiError> {
+    let provider = ensure_target_ready(provider, file_id, "远端文件 ID")?;
+    let provider = ensure_target_ready(&provider, new_name, "目标文件名")?;
+    let new_name = new_name.trim();
+    if new_name.contains('/') || new_name.contains('\\') {
+        return Err(ApiError::bad_request("目标文件名不能包含路径分隔符"));
+    }
+    if mock_driver {
+        return Ok(());
+    }
+    match provider.as_str() {
+        "115" => {
+            let client = http_client()?;
+            rename_115_file(&client, cookie, file_id.trim(), new_name).await
+        }
+        "123" => {
+            let client = http_client()?;
+            let token = token_123(cookie)?;
+            rename_123_file(&client, &token, file_id.trim(), new_name).await
+        }
+        _ => Err(ApiError::bad_request("不支持的网盘类型")),
+    }
+}
+
+/// 把网盘中已有的单个文件移动到目标目录（保留文件 ID 与分享链路）。
+pub async fn move_cloud_file(
+    mock_driver: bool,
+    provider: &str,
+    cookie: &str,
+    file_id: &str,
+    dest_dir_id: &str,
+) -> Result<(), ApiError> {
+    let provider = ensure_target_ready(provider, file_id, "远端文件 ID")?;
+    let provider = ensure_target_ready(&provider, dest_dir_id, "目标目录 ID")?;
+    if mock_driver {
+        return Ok(());
+    }
+    match provider.as_str() {
+        "115" => {
+            let client = http_client()?;
+            move_115_file(&client, cookie, file_id.trim(), dest_dir_id.trim()).await
+        }
+        "123" => {
+            let client = http_client()?;
+            let token = token_123(cookie)?;
+            move_123_file(&client, &token, file_id.trim(), dest_dir_id.trim()).await
+        }
+        _ => Err(ApiError::bad_request("不支持的网盘类型")),
+    }
+}
 // ============================ 115 ============================
 
 fn cookie_get(cookie: &str, name: &str) -> Option<String> {
@@ -440,6 +544,38 @@ mod tests {
         assert!(is_share_pending_error("115 分享已失效"));
         assert!(!is_share_pending_error("115 下载直链接口返回 HTTP 403"));
         assert!(!is_share_pending_error("Cookie 已失效"));
+    }
+
+    #[tokio::test]
+    async fn mock_organize_helpers_validate_and_are_deterministic() {
+        let a = ensure_cloud_folder(true, "115", "c", "0", "电影")
+            .await
+            .unwrap();
+        let b = ensure_cloud_folder(true, "115", "c", "0", "电影")
+            .await
+            .unwrap();
+        assert_eq!(a, b);
+        assert!(a.starts_with("mock-dir-115-"));
+        assert_ne!(
+            a,
+            ensure_cloud_folder(true, "115", "c", "1", "电影")
+                .await
+                .unwrap()
+        );
+        rename_cloud_file(true, "115", "c", "f1", "新名称.mkv")
+            .await
+            .unwrap();
+        move_cloud_file(true, "115", "c", "f1", "d1")
+            .await
+            .unwrap();
+        assert!(ensure_cloud_folder(true, "115", "c", "0", "").await.is_err());
+        assert!(ensure_cloud_folder(true, "115", "c", "0", "a/b").await.is_err());
+        assert!(rename_cloud_file(true, "115", "c", "", "x.mkv").await.is_err());
+        assert!(rename_cloud_file(true, "115", "c", "f1", "a/b.mkv").await.is_err());
+        assert!(move_cloud_file(true, "115", "c", "", "d1").await.is_err());
+        assert!(ensure_cloud_folder(false, "aliyun", "c", "0", "x").await.is_err());
+        assert!(rename_cloud_file(false, "aliyun", "c", "1", "x.mkv").await.is_err());
+        assert!(move_cloud_file(false, "aliyun", "c", "1", "0").await.is_err());
     }
 
     #[tokio::test]

@@ -577,3 +577,47 @@ pub struct PlayRecordsDto {
     pub total: i64,
     pub items: Vec<PlayRecordDto>,
 }
+
+// ============================ 云端整理 / 归档 ============================
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArchiveJobDto {
+    pub id: i64,
+    pub name: String,
+    pub mount_id: i64,
+    pub source_dir: String,
+    pub dest_dir: String,
+    pub strm_job_id: Option<i64>,
+    pub enabled: bool,
+    pub last_run_at: Option<String>,
+    pub last_status: String,
+    pub last_message: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArchivePlanItemDto {
+    pub source_id: String,
+    pub source_name: String,
+    pub target_name: String,
+    pub target_dir: String,
+    pub title: String,
+    pub year: String,
+    pub tmdb_id: Option<i64>,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArchiveRunDto {
+    pub ok: bool,
+    pub dry_run: bool,
+    pub total: usize,
+    pub moved: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub items: Vec<ArchivePlanItemDto>,
+    pub strm_message: String,
+    pub message: String,
+}

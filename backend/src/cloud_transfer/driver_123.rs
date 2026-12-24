@@ -175,6 +175,167 @@ pub(crate) async fn list_123_root(client: &reqwest::Client, token: &str) -> Resu
     ))
 }
 
+/// 列出 123 指定父目录（支持根目录 0 与任意目录 ID），自动翻页。达到上限时报错避免不完整结果。
+pub(crate) async fn list_123_dir(
+    client: &reqwest::Client,
+    token: &str,
+    parent: &str,
+) -> Result<Vec<Value>, ApiError> {
+    const MAX_PAGES: usize = 100;
+    let parent_id: i64 = parent.trim().parse().map_err(|_| {
+        ApiError::bad_request("123 云盘的目录 ID 必须为数字（根目录为 0）")
+    })?;
+    let mut out: Vec<Value> = Vec::new();
+    let mut next = "0".to_string();
+    for page in 1..=MAX_PAGES {
+        let url = format!(
+            "{API_123_B}/file/list/new?driveId=0&limit=100&next={}&orderBy=file_id&orderDirection=desc&parentFileId={}&trashed=false&SearchData=&Page={}&OnlyLookAbnormalFile=0&event=homeListFile&operateType=4&inDirectSpace=false",
+            url_encode(&next),
+            parent_id,
+            page
+        );
+        let body = request_123(client, reqwest::Method::GET, &url, token, None).await?;
+        let items = body
+            .pointer("/data/InfoList")
+            .or_else(|| body.pointer("/Data/InfoList"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let page_len = items.len();
+        out.extend(items);
+        let next_val = body
+            .pointer("/data/Next")
+            .or_else(|| body.pointer("/Data/Next"))
+            .and_then(value_to_string)
+            .unwrap_or_default();
+        let next_trimmed = next_val.trim();
+        if next_trimmed.is_empty() || next_trimmed == "0" {
+            if page_len >= 100 && next_trimmed.is_empty() {
+                return Err(ApiError::BadGateway(
+                    "123 云盘分页标记缺失，无法确认目录是否完整".to_string(),
+                ));
+            }
+            return Ok(out);
+        }
+        next = next_trimmed.to_string();
+    }
+    Err(ApiError::BadGateway(
+        "123 云盘目录条目超过分页上限（10000 条），已中止".to_string(),
+    ))
+}
+
+fn folder_id_named_123(items: &[Value], name: &str) -> Option<String> {
+    items.iter().find_map(|item| {
+        let is_dir = item.get("Type").and_then(|v| v.as_i64()).unwrap_or(0) == 1;
+        if !is_dir || item.get("FileName").and_then(value_to_string).as_deref() != Some(name) {
+            return None;
+        }
+        item.get("FileId")
+            .and_then(value_to_string)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// 在任意 123 父目录下确保子目录存在，返回目录 ID。
+pub(crate) async fn ensure_123_folder_in(
+    client: &reqwest::Client,
+    token: &str,
+    parent: &str,
+    name: &str,
+) -> Result<String, ApiError> {
+    let parent = if parent.trim().is_empty() { "0" } else { parent.trim() };
+    let parent_id: i64 = parent
+        .parse()
+        .map_err(|_| ApiError::bad_request("123 云盘的目录 ID 必须为数字（根目录为 0）"))?;
+    if let Ok(items) = list_123_dir(client, token, parent).await {
+        if let Some(id) = folder_id_named_123(&items, name) {
+            return Ok(id);
+        }
+    }
+    let payload = json!({
+        "driveId": 0,
+        "etag": "",
+        "fileName": name,
+        "parentFileId": parent_id,
+        "size": 0,
+        "type": 1
+    });
+    let body = request_123(
+        client,
+        reqwest::Method::POST,
+        &format!("{API_123_B}/file/upload_request"),
+        token,
+        Some(payload),
+    )
+    .await?;
+    if let Some(id) = body
+        .pointer("/data/FileId")
+        .or_else(|| body.pointer("/data/fileId"))
+        .and_then(value_to_string)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(id);
+    }
+    let items = list_123_dir(client, token, parent).await?;
+    folder_id_named_123(&items, name)
+        .ok_or_else(|| ApiError::BadGateway("123 创建目录后未能在父目录中确认该目录".to_string()))
+}
+
+pub(crate) async fn rename_123_file(
+    client: &reqwest::Client,
+    token: &str,
+    file_id: &str,
+    new_name: &str,
+) -> Result<(), ApiError> {
+    let fid: i64 = file_id
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request("123 云盘的文件 ID 必须为数字"))?;
+    let payload = json!({
+        "driveId": 0,
+        "fileId": fid,
+        "fileName": new_name
+    });
+    request_123(
+        client,
+        reqwest::Method::POST,
+        &format!("{API_123_B}/file/rename"),
+        token,
+        Some(payload),
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn move_123_file(
+    client: &reqwest::Client,
+    token: &str,
+    file_id: &str,
+    dest_dir: &str,
+) -> Result<(), ApiError> {
+    let fid: i64 = file_id
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request("123 云盘的文件 ID 必须为数字"))?;
+    let pid: i64 = dest_dir
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request("123 云盘的目录 ID 必须为数字"))?;
+    let payload = json!({
+        "fileIdList": [{ "FileId": fid }],
+        "parentFileId": pid
+    });
+    request_123(
+        client,
+        reqwest::Method::POST,
+        &format!("{API_123_B}/file/mod_pid"),
+        token,
+        Some(payload),
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn transfer_123(
     cookie: &str,
     share_code: &str,

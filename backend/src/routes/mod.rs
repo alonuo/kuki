@@ -13,6 +13,7 @@ pub mod db;
 pub mod players;
 pub mod play_api;
 pub mod settings;
+pub mod archive;
 
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
@@ -168,6 +169,16 @@ pub fn api_router() -> Router<AppState> {
             put(mounts::update_mount).delete(mounts::delete_mount),
         )
         .route("/mounts/{id}/ls", get(mounts::ls_mount))
+        .route(
+            "/archive/jobs",
+            get(archive::list_jobs).post(archive::create_job),
+        )
+        .route(
+            "/archive/jobs/{id}",
+            put(archive::update_job).delete(archive::delete_job),
+        )
+        .route("/archive/jobs/{id}/preview", post(archive::preview_job))
+        .route("/archive/jobs/{id}/run", post(archive::run_job))
 }
 
 async fn health() -> Json<serde_json::Value> {
