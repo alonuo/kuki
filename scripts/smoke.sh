@@ -84,7 +84,7 @@ expect_eq "$code" "403" "missing csrf header rejected"
 login=$(post_json "$ADMIN_JAR" POST /api/auth/login "{\"identifier\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}")
 expect_eq "$(echo "$login" | jq -r .username)" "$ADMIN_USER" "admin login"
 expect_eq "$(echo "$login" | jq -r '.permissions | sort | join(",")')" \
-   "audit:read,cloud:mount,db:manage,media:manage,media:read,pay:manage,player:manage,role:manage,strm:manage,user:read,user:write" "admin has all permissions"
+   "audit:read,cloud:mount,db:manage,media:manage,media:read,pay:manage,player:manage,role:manage,settings:manage,strm:manage,user:read,user:write" "admin has all permissions"
 
 # 4. 注册 alice（普通用户，自动登录）
 reg=$(post_json "$ALICE_JAR" POST /api/auth/register \
