@@ -57,7 +57,8 @@ pub struct StrmJob {
     pub fail_count: i32,
 }
 
-/// 已生成的 strm 记录（strm_files 表）。
+/// 已生成的 strm 记录（strm_files 表）：只保存同步索引与播放/分享关联；
+/// TMDB 刮削信息（标题 / 年份 / tmdbid / 海报）只落在 STRM_ROOT_DIR 下的目录名、.nfo 与 poster.jpg 中。
 #[derive(Debug, Clone, FromRow)]
 pub struct StrmRecord {
     pub remote_file_id: String,
@@ -65,10 +66,6 @@ pub struct StrmRecord {
     pub remote_name: String,
     pub local_rel_path: String,
     pub target_url: String,
-    pub media_type: String,
-    pub tmdb_id: Option<i64>,
-    pub title: String,
-    pub year: String,
     pub file_size: i64,
     /// 对应资源库 media_resources.id（可为空：未匹配到分享资源）
     pub media_id: Option<i64>,
@@ -508,7 +505,7 @@ async fn run_sync(
     }
 
     let old_rows: Vec<StrmRecord> = sqlx::query_as(
-        "SELECT remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size, media_id FROM strm_files WHERE job_id = $1",
+        "SELECT remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, file_size, media_id FROM strm_files WHERE job_id = $1",
     )
     .bind(job.id)
     .fetch_all(&state.pool)
@@ -572,10 +569,6 @@ async fn run_sync(
                         remote_name: f.name.clone(),
                         local_rel_path: rel,
                         target_url: old.target_url.clone(),
-                        media_type: old.media_type.clone(),
-                        tmdb_id: old.tmdb_id,
-                        title: old.title.clone(),
-                        year: old.year.clone(),
                         file_size: f.size,
                         media_id: old.media_id,
                     });
@@ -661,52 +654,39 @@ async fn run_sync(
         )
         .await;
 
-        let (rel, target_url, media_type, tmdb_id, title, year, plan_nfo, plan_poster) =
-            match url_result {
-                Ok(info) => {
-                    let (rel_base, nfo_rel, poster_rel) =
-                        strm_rules::plan_rel_paths_with(&parsed, scrape.as_ref(), &f.name, &settings);
-                    let rel = dedupe_rel_path(rel_base, &mut used_paths);
-                    let (mtype, tid, ttl, yr) = match &scrape {
-                        Some(s) => (
-                            s.media_type.clone(),
-                            Some(s.tmdb_id),
-                            s.title.clone(),
-                            s.year.clone(),
-                        ),
-                        None => (
-                            String::new(),
-                            None,
+        let (rel, target_url, match_title, plan_nfo, plan_poster) = match url_result {
+            Ok(info) => {
+                let (rel_base, nfo_rel, poster_rel) =
+                    strm_rules::plan_rel_paths_with(&parsed, scrape.as_ref(), &f.name, &settings);
+                let rel = dedupe_rel_path(rel_base, &mut used_paths);
+                // 刮削标题只用于本次资源库匹配与目录/NFO 落盘，不写入数据库
+                let match_title = scrape
+                    .as_ref()
+                    .map(|s| s.title.clone())
+                    .unwrap_or_else(|| parsed.title.clone());
+                (rel, info.url, match_title, nfo_rel, poster_rel)
+            }
+            Err(_) => {
+                if let Some(old) = old_map.get(&f.id) {
+                    if !old.target_url.is_empty() {
+                        let rel = dedupe_rel_path(old.local_rel_path.clone(), &mut used_paths);
+                        (
+                            rel,
+                            old.target_url.clone(),
                             parsed.title.clone(),
-                            parsed.year.clone().unwrap_or_default(),
-                        ),
-                    };
-                    (rel, info.url, mtype, tid, ttl, yr, nfo_rel, poster_rel)
-                }
-                Err(_) => {
-                    if let Some(old) = old_map.get(&f.id) {
-                        if !old.target_url.is_empty() {
-                            let rel = dedupe_rel_path(old.local_rel_path.clone(), &mut used_paths);
-                            (
-                                rel,
-                                old.target_url.clone(),
-                                old.media_type.clone(),
-                                old.tmdb_id,
-                                old.title.clone(),
-                                old.year.clone(),
-                                None,
-                                None,
-                            )
-                        } else {
-                            failed += 1;
-                            continue;
-                        }
+                            None,
+                            None,
+                        )
                     } else {
                         failed += 1;
                         continue;
                     }
+                } else {
+                    failed += 1;
+                    continue;
                 }
-            };
+            }
+        };
 
         let abs = root.join(&rel);
         let Some(parent) = abs.parent() else {
@@ -732,10 +712,6 @@ async fn run_sync(
                         remote_name: f.name.clone(),
                         local_rel_path: dedupe_rel_path(old.local_rel_path.clone(), &mut used_paths),
                         target_url: old.target_url.clone(),
-                        media_type: old.media_type.clone(),
-                        tmdb_id: old.tmdb_id,
-                        title: old.title.clone(),
-                        year: old.year.clone(),
                         file_size: old.file_size,
                         media_id: old.media_id,
                     });
@@ -766,17 +742,13 @@ async fn run_sync(
 
         // 自动匹配资源库中对应的分享链接（只记录数据库关联，不触碰磁盘上的 .strm 文件）
         let matched_media =
-            crate::playback::match_media_id(&state.pool, &provider, &title, &f.name).await;
+            crate::playback::match_media_id(&state.pool, &provider, &match_title, &f.name).await;
         new_rows.push(StrmRecord {
             remote_file_id: f.id.clone(),
             remote_pickcode: f.pickcode.clone(),
             remote_name: f.name.clone(),
             local_rel_path: rel,
             target_url,
-            media_type,
-            tmdb_id,
-            title,
-            year,
             file_size: f.size,
             media_id: matched_media,
         });
@@ -816,17 +788,13 @@ async fn run_sync(
     let mut keep_remote_ids: Vec<String> = Vec::with_capacity(new_rows.len());
     for r in &new_rows {
         sqlx::query(
-            "INSERT INTO strm_files (job_id, remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, media_type, tmdb_id, title, year, file_size, media_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+            "INSERT INTO strm_files (job_id, remote_file_id, remote_pickcode, remote_name, local_rel_path, target_url, file_size, media_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
              ON CONFLICT (job_id, remote_file_id) DO UPDATE SET \
                  remote_pickcode = EXCLUDED.remote_pickcode, \
                  remote_name = EXCLUDED.remote_name, \
                  local_rel_path = EXCLUDED.local_rel_path, \
                  target_url = EXCLUDED.target_url, \
-                 media_type = EXCLUDED.media_type, \
-                 tmdb_id = EXCLUDED.tmdb_id, \
-                 title = EXCLUDED.title, \
-                 year = EXCLUDED.year, \
                  file_size = EXCLUDED.file_size, \
                  media_id = COALESCE(EXCLUDED.media_id, strm_files.media_id), \
                  updated_at = now()",
@@ -837,10 +805,6 @@ async fn run_sync(
         .bind(&r.remote_name)
         .bind(&r.local_rel_path)
         .bind(&r.target_url)
-        .bind(&r.media_type)
-        .bind(r.tmdb_id)
-        .bind(&r.title)
-        .bind(&r.year)
         .bind(r.file_size)
         .bind(r.media_id)
         .execute(&mut *tx)

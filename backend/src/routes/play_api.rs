@@ -63,7 +63,7 @@ async fn list_strm_items(
         String,
         String,
     )> = sqlx::query_as(
-        "SELECT f.id, f.job_id, j.name, m.provider, f.title, f.remote_name, f.local_rel_path, f.media_id, mr.title, \
+        "SELECT f.id, f.job_id, j.name, m.provider, COALESCE(NULLIF(mr.title, ''), f.remote_name), f.remote_name, f.local_rel_path, f.media_id, mr.title, \
                 f.share_url, r.status, f.share_state, f.share_error \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \

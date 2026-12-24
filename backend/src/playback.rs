@@ -251,12 +251,13 @@ pub async fn load_strm_source(
         i32,
         Option<DateTime<Utc>>,
     )> = sqlx::query_as(
-        "SELECT f.title, f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, \
+        "SELECT COALESCE(NULLIF(mr.title, ''), f.remote_name), f.remote_name, f.remote_file_id, f.remote_pickcode, f.share_url, f.access_code, m.provider, \
                 COALESCE(j.created_by, m.created_by), \
                 f.share_state, f.share_error, f.share_attempts, f.share_next_retry_at \
          FROM strm_files f \
          JOIN strm_jobs j ON j.id = f.job_id \
          JOIN cloud_mounts m ON m.id = j.mount_id \
+         LEFT JOIN media_resources mr ON mr.id = f.media_id \
          WHERE f.id = $1",
     )
     .bind(strm_file_id)

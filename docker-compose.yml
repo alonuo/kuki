@@ -87,10 +87,13 @@ services:
       EPAY_KEY: ${EPAY_KEY:-}
       PAY_NOTIFY_BASE_URL: ${PAY_NOTIFY_BASE_URL:-}
     volumes:
-      - strm_library:/app/strm_library
-      - appdata:/app/data
-      # 宿主机目录方式（给 Emby / Jellyfin 扫描）：
-      # - ./strm_library:/app/strm_library
+      # 宿主机目录 → 容器内 STRM 媒体库（.strm / TMDB .nfo / poster.jpg 都写在这里）：
+      #   STRM_HOST_DIR 留空使用命名卷 strm_library；设为 /宿主机媒体库路径 或 ./strm_library 时改为绑定挂载
+      - "${STRM_HOST_DIR:-strm_library}:/app/strm_library"
+      # 应用数据目录（自动生成的 CK 加密密钥等）：DATA_HOST_DIR 留空使用命名卷 appdata
+      - "${DATA_HOST_DIR:-appdata}:/app/data"
+      # 如要让 Emby / Jellyfin 扫描该目录，在上面的 STRM_HOST_DIR 填宿主机目录即可，
+      # 再把同一个宿主机目录挂载给媒体服务器（只读即可）。
 
 volumes:
   pgdata:
