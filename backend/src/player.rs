@@ -471,7 +471,7 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 
 fn play_link_key(ck_secret: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"yunmu-play-link-v1|");
+    hasher.update(b"muvisle-play-link-v1|");
     hasher.update(ck_secret.as_bytes());
     let out = hasher.finalize();
     let mut key = [0u8; 32];

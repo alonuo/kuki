@@ -947,7 +947,7 @@ fn DbBackupTab() -> impl IntoView {
                 <p class="muted small">"把所有用户表（结构与全部行数据，按外键依赖顺序）导出为一个 JSON 文件；其中包含用户密码哈希、网盘 CK 密文等敏感数据，请妥善保管。可用于迁移到本机已有 PostgreSQL 或新服务器后一键恢复。"</p>
                 <div class="form-actions">
                     <a class="btn btn-primary" href=backup_href target="_blank" rel="noopener noreferrer">"下载完整备份（JSON）"</a>
-                    <span class="muted small">"命令行备份：docker compose exec app yunmu backup /app/data/backup.json"</span>
+                    <span class="muted small">"命令行备份：docker compose exec app muvisle backup /app/data/backup.json"</span>
                 </div>
             </div>
 
@@ -985,7 +985,7 @@ fn DbBackupTab() -> impl IntoView {
                         >
                             {move || if busy.get() { "恢复中…" } else { "上传并恢复" }}
                         </button>
-                        <span class="muted small">"命令行恢复：docker compose exec app yunmu restore /app/data/backup.json"</span>
+                        <span class="muted small">"命令行恢复：docker compose exec app muvisle restore /app/data/backup.json"</span>
                     </div>
                 </div>
             </div>
@@ -1009,7 +1009,7 @@ fn source_label(src: &str) -> &'static str {
         "saved" => "面板保存的自定义配置（DATA_DIR/db_connection.json，重启后生效）",
         "env" => "环境变量 DATABASE_URL",
         "pg_env" => "PG* 环境变量（PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE）",
-        "default" => "默认本机 PostgreSQL（127.0.0.1:5432 / 用户 postgres / 库 yunmu）",
+        "default" => "默认本机 PostgreSQL（127.0.0.1:5432 / 用户 postgres / 库 muvisle）",
         _ => "未知来源",
     }
 }
@@ -1023,7 +1023,7 @@ fn DbConnectionTab() -> impl IntoView {
     let (test_result, set_test_result) = create_signal::<Option<DbConnTestDto>>(None);
     let (f_host, set_f_host) = create_signal(String::new());
     let (f_port, set_f_port) = create_signal("5432".to_string());
-    let (f_database, set_f_database) = create_signal("yunmu".to_string());
+    let (f_database, set_f_database) = create_signal("muvisle".to_string());
     let (f_user, set_f_user) = create_signal("postgres".to_string());
     let (f_password, set_f_password) = create_signal(String::new());
 
@@ -1167,7 +1167,7 @@ fn DbConnectionTab() -> impl IntoView {
                     </label>
                     <label class="field">
                         <span>"数据库名（仅使用/新建该库）"</span>
-                        <input type="text" placeholder="yunmu" prop:value=move || f_database.get() on:input=move |ev| set_f_database.set(event_target_value(&ev))/>
+                        <input type="text" placeholder="muvisle" prop:value=move || f_database.get() on:input=move |ev| set_f_database.set(event_target_value(&ev))/>
                     </label>
                     <label class="field">
                         <span>"用户名"</span>

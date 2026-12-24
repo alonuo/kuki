@@ -32,5 +32,5 @@ services:
       PGPORT: ${HOST_PG_PORT:-5432}
       PGUSER: ${HOST_PG_USER:-postgres}
       PGPASSWORD: ${HOST_PG_PASSWORD:-postgres}
-      PGDATABASE: ${HOST_PG_DATABASE:-yunmu}
+      PGDATABASE: ${HOST_PG_DATABASE:-muvisle}
       IGNORE_SAVED_DB: ${IGNORE_SAVED_DB:-0}

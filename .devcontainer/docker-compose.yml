@@ -14,9 +14,9 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: yunmu
+      POSTGRES_DB: muvisle
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d yunmu"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d muvisle"]
       interval: 5s
       timeout: 5s
       retries: 12

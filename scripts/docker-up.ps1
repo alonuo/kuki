@@ -1,10 +1,10 @@
 # 一键启动（Docker Compose）：自动从 .env.example 生成 .env（若不存在），优先拉取 GHCR 预构建镜像并启动；
 # 若本机已有 PostgreSQL（127.0.0.1:5432 可连，含以 Docker 容器方式运行的 psql/postgres）或配置了 HOST_PG_* / USE_HOST_PG=1，
-# 会自动对接该数据库（不再启动 db 容器）。面板只会使用/按需新建目标库（默认 yunmu），不会修改或删除任何已有数据库。
+# 会自动对接该数据库（不再启动 db 容器）。面板只会使用/按需新建目标库（默认 muvisle），不会修改或删除任何已有数据库。
 # 否则使用 Compose 内置 postgres 容器。拉取镜像失败时自动回退本地构建。最后提示初始管理员密码。
 # 用法：.\scripts\docker-up.ps1
 # 环境变量 / .env：
-#   YUNMU_SKIP_PULL=1   跳过拉取直接本地构建；YUNMU_IMAGE 覆盖镜像地址
+#   MUVISLE_SKIP_PULL=1   跳过拉取直接本地构建；MUVISLE_IMAGE 覆盖镜像地址
 #   USE_HOST_PG=0 禁用宿主机/外部库对接（始终用内置 db 容器）/ =1 强制对接 / auto（默认）自动探测 127.0.0.1:5432
 #   HOST_PG_URL 完整连接串（容器内视角）；或分项 HOST_PG_HOST / HOST_PG_PORT / HOST_PG_USER / HOST_PG_PASSWORD / HOST_PG_DATABASE
 #   IGNORE_SAVED_DB=1 忽略面板「连接设置」保存的自定义连接配置
@@ -45,7 +45,7 @@ $hostPgPortV = Get-EffectiveValue 'HOST_PG_PORT'
 $hostPgUserV = Get-EffectiveValue 'HOST_PG_USER'
 $hostPgPasswordV = Get-EffectiveValue 'HOST_PG_PASSWORD'
 $hostPgDatabaseV = Get-EffectiveValue 'HOST_PG_DATABASE'
-$pgTargetDb = if ($hostPgDatabaseV) { $hostPgDatabaseV } else { 'yunmu' }
+$pgTargetDb = if ($hostPgDatabaseV) { $hostPgDatabaseV } else { 'muvisle' }
 
 function Test-HostPostgres {
     $port = if ($env:PGPORT) { [int]$env:PGPORT } else { 5432 }
@@ -110,8 +110,8 @@ function Invoke-Compose {
 }
 
 $started = $false
-if ($env:YUNMU_SKIP_PULL -eq '1') {
-    Write-Host 'YUNMU_SKIP_PULL=1：跳过拉取预构建镜像，直接本地构建（首次需要几分钟）…'
+if ($env:MUVISLE_SKIP_PULL -eq '1') {
+    Write-Host 'MUVISLE_SKIP_PULL=1：跳过拉取预构建镜像，直接本地构建（首次需要几分钟）…'
 } else {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -128,7 +128,7 @@ if ($env:YUNMU_SKIP_PULL -eq '1') {
 }
 
 if (-not $started) {
-    if (-not $env:YUNMU_IMAGE) { $env:YUNMU_IMAGE = 'yunmu:local' }
+    if (-not $env:MUVISLE_IMAGE) { $env:MUVISLE_IMAGE = 'muvisle:local' }
     Invoke-Compose up -d --build
     if ($LASTEXITCODE -ne 0) { throw 'docker compose up 失败' }
 }

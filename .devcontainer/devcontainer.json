@@ -1,5 +1,5 @@
 {
-  "name": "yunmu",
+  "name": "muvisle",
   "dockerComposeFile": "docker-compose.yml",
   "service": "workspace",
   "workspaceFolder": "/workspace",

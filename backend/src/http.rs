@@ -11,7 +11,7 @@ fn build(timeout_secs: u64) -> Option<Client> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(timeout_secs))
         .pool_idle_timeout(Duration::from_secs(90))
-        .user_agent(concat!("yunmu/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("muvisle/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| {
             tracing::warn!("初始化共享 HTTP 客户端失败（timeout={timeout_secs}s）：{e}");

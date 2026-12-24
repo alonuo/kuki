@@ -1,10 +1,10 @@
-# 云幕 Docker Compose 部署（PostgreSQL + 面板应用）
+# 幕岛 Docker Compose 部署（PostgreSQL + 面板应用）
 #
 # 最简 3 步（无需提前准备 .env，也不需要本地装 Rust）：
 #   1) bash scripts/docker-up.sh        # Windows PowerShell: .\scripts\docker-up.ps1
 #   2) docker compose logs app | grep 随机密码   # 首次启动会打印初始管理员 admin 的随机密码
 #   3) 打开 http://localhost:3000
-# 一键脚本会自动生成 .env，并优先拉取 GHCR 预构建镜像（ghcr.io/alonuo/yunmu:latest），
+# 一键脚本会自动生成 .env，并优先拉取 GHCR 预构建镜像（ghcr.io/alonuo/muvisle:latest），
 # 拉取失败（网络受限 / 包尚未公开 / ARM 架构）才回退本地构建：docker compose up -d --build。
 # 也可直接 docker compose up -d（默认拉取预构建镜像）；本地源码构建：docker compose up -d --build。
 # 需要自定义（域名 / 第三方 key / 数据库密码）时：编辑 .env 后 docker compose up -d 生效。
@@ -20,16 +20,16 @@
 #   其它 key（TMDB / SMTP / ALIPAY / EPAY 等）都可部署后再填到 .env，然后 docker compose up -d 生效
 # - APP_ENV=production 时同样禁止 CLOUD_DRIVER_MOCK / PAY_MOCK
 
-name: yunmu
+name: muvisle
 
 services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-yunmu}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yunmu_change_me}
-      POSTGRES_DB: ${POSTGRES_DB:-yunmu}
+      POSTGRES_USER: ${POSTGRES_USER:-muvisle}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-muvisle_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-muvisle}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -40,7 +40,7 @@ services:
 
   app:
     # 默认使用 CI 自动发布的预构建镜像（新手无需本地编译 Rust）；拉取失败或想改源码时用 --build 本地构建
-    image: ${YUNMU_IMAGE:-ghcr.io/alonuo/yunmu:latest}
+    image: ${MUVISLE_IMAGE:-ghcr.io/alonuo/muvisle:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -51,7 +51,7 @@ services:
     ports:
       - "${APP_PORT:-3000}:3000"
     environment:
-      DATABASE_URL: "postgres://${POSTGRES_USER:-yunmu}:${POSTGRES_PASSWORD:-yunmu_change_me}@db:5432/${POSTGRES_DB:-yunmu}"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-muvisle}:${POSTGRES_PASSWORD:-muvisle_change_me}@db:5432/${POSTGRES_DB:-muvisle}"
       PORT: "3000"
       APP_ENV: ${APP_ENV:-production}
       FRONTEND_DIST: /app/dist
