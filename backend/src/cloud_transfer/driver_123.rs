@@ -157,7 +157,7 @@ pub(crate) async fn list_123_root(client: &reqwest::Client, token: &str) -> Resu
         let next_val = body
             .pointer("/data/Next")
             .or_else(|| body.pointer("/Data/Next"))
-            .map(value_to_string)
+            .and_then(value_to_string)
             .unwrap_or_default();
         let next_trimmed = next_val.trim();
         if next_trimmed.is_empty() || next_trimmed == "0" {

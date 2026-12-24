@@ -313,7 +313,7 @@ async fn list_123(cookie: &str, dir: &str) -> Result<(Vec<CloudEntry>, bool), Ap
         let next_val = body
             .pointer("/data/Next")
             .or_else(|| body.pointer("/Data/Next"))
-            .map(value_to_string)
+            .and_then(value_to_string)
             .unwrap_or_default();
         let next_trimmed = next_val.trim();
         if next_trimmed.is_empty() || next_trimmed == "0" {
