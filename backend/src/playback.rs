@@ -57,7 +57,9 @@ pub struct StrmPlayItem {
 /// 根据 User-Agent 粗略识别播放器客户端（用于播放记录展示）。
 pub fn classify_client(user_agent: &str) -> String {
     let ua = user_agent.to_ascii_lowercase();
-    if ua.contains("infuse") {
+    if ua.contains("jellyfin") {
+        "Jellyfin".to_string()
+    } else if ua.contains("infuse") {
         "Infuse".to_string()
     } else if ua.contains("senplayer") {
         "SenPlayer".to_string()

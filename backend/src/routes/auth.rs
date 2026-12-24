@@ -459,7 +459,7 @@ pub async fn reset_password(
 }
 
 /// 登录限流：同一来源 IP 在窗口内失败次数达到上限后返回 429。
-async fn check_login_rate_limit(state: &AppState, ip: &str) -> Result<(), ApiError> {
+pub(crate) async fn check_login_rate_limit(state: &AppState, ip: &str) -> Result<(), ApiError> {
     let (failed,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM audit_logs WHERE action = 'auth.login_failed' AND ip = $1 \
          AND created_at > now() - ($2::double precision * interval '1 second')",

@@ -16,11 +16,12 @@
 | 认证 | 注册（默认分配 `user` 角色）、登录（用户名或邮箱）、登出、会话 Cookie（HttpOnly + SameSite=Strict，7 天有效，数据库只存哈希） |
 | 密码 | Argon2id 哈希；修改密码（保留当前会话、注销其他会话）；忘记密码生成一次性重置令牌（30 分钟有效，开发模式随响应返回，生产模式只写日志 / 可接入邮件） |
 | 用户管理 | 列表 / 搜索 / 创建 / 编辑 / 启用禁用 / 删除 / 分配角色；禁止删除或禁用自己、禁止修改自己的角色 |
-| RBAC | 权限码：`user:read`、`user:write`、`role:manage`、`audit:read`、`media:read`、`media:manage`、`cloud:mount`、`strm:manage`、`pay:manage`、`db:manage`；内置 `admin`（全部权限且锁定）、`user`（默认仅 `media:read`）；可新建 / 编辑 / 删除自定义角色 |
+| RBAC | 权限码：`user:read`、`user:write`、`role:manage`、`audit:read`、`media:read`、`media:manage`、`cloud:mount`、`strm:manage`、`pay:manage`、`db:manage`、`player:manage`、`settings:manage`；内置 `admin`（全部权限且锁定）、`user`（默认仅 `media:read`）；可新建 / 编辑 / 删除自定义角色 |
 | 审计日志 | 登录成功/失败、注册、登出、密码修改/重置、用户与角色写操作、资源 / 网盘 / 挂载 / STRM / 支付 / 数据库管理等操作，分页查看 |
 | 数据库备份与恢复 | 仅 `db:manage` 管理员可见：整库 JSON 备份下载（禁止缓存）与覆盖式恢复（显式确认、恢复前自动生成当前整库备份、审计日志）；SQL 终端、表浏览/导出、维护、会话终止、连接设置等高风险功能已移除 |
 | 播放器对接 | 管理员「播放器对接」页配置 Emby 服务器（地址 + 加密存储的 API Key；测试连接 / 媒体库 / 触发扫描 / 正在播放会话）与 Infuse / SenPlayer / Hills / 通用播放器的 URL Scheme 跳转模板；用户「播放器」页为已转存到本人网盘的资源生成**签名播放链接**（HMAC-SHA256 + 有效期），外部播放器免登录访问即实时换取最新网盘直链并 302 跳转；权限码 `player:manage`，相关操作写入审计日志 |
-| 安全 | 所有写请求要求自定义头 `x-requested-with: kuki`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
+| Jellyfin 兼容网关 | Kuki 在 Rust 后端提供常用 Jellyfin API 子集：手机 Jellyfin 客户端使用 Kuki 用户名/密码登录，浏览海报、电影、剧集、季与集，点击播放走现有用户网盘 CK 自动转存并 302 到直链（Direct Play）；媒体元数据只从 `STRM_ROOT_DIR` 磁盘读取，数据库仅存客户端会话与播放进度 |
+| 安全 | 面板 `/api` 写请求要求自定义头 `x-requested-with: kuki`（CSRF 防护）；Jellyfin 兼容根路径使用独立 `AccessToken`（`X-Emby-Token` 等）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
 
 ## 目录结构
 
@@ -142,7 +143,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 ## API 一览
 
-所有写请求（POST / PUT / PATCH / DELETE）必须携带 `x-requested-with: kuki`。认证通过会话 Cookie `kuki_session`。
+面板 `/api` 的写请求（POST / PUT / PATCH / DELETE）必须携带 `x-requested-with: kuki`；面板认证通过会话 Cookie `kuki_session`。Jellyfin 兼容根路径不使用该 CSRF 头，改为校验 Jellyfin `AccessToken`（公开登录接口除外）。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
@@ -405,3 +406,13 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **相关接口**：`POST /api/strm/jobs/{id}/prewarm`（手动预热，返回 `{ok, prewarmed, failed}`）；`GET /api/play/strm` 的条目新增 `share_state / share_error` 字段供前端展示。
 - **并发与稳定性加固**：分享创建与用户转存都用条件更新 / 占位收据做**原子抢占**（并发播放或预热同时到达时只有一个请求调用网盘接口或执行转存，避免重复创建管理员分享和转存出多份无法清理的用户副本）；**已有可用副本的用户**播放时直接复用副本返回 302，不再受分享冷却影响；同步写盘瞬时失败时保留既有旧记录（不会误删记录并级联清掉分享缓存与用户收据）；创建 / 修改同步任务时校验本地目录不得与其他任务相同或互为父子目录（避免互相清理 `.strm` 文件）；分享创建统一以 `COALESCE(strm_jobs.created_by, cloud_mounts.created_by)` 为所属管理员；失败状态写入排查日志（不再静默吞错）；`Retry-After` 上限放宽到 21600 秒与最长退避一致；清理时额外校验收据的网盘类型与 STRM 记录一致。
 - **升级补列**：迁移 `0017_share_checked_at.sql` 补齐 `strm_files.share_checked_at`（早期 0015 遗漏）。
+
+## Jellyfin 兼容网关（手机客户端直连 Kuki）
+
+- **定位**：不重写 Jellyfin、不内置转码器，也不自研播放器；Kuki 用 Rust 实现 Jellyfin 客户端需要的 API 子集（迁移 `0024_jellyfin.sql`）。用户在 Jellyfin 手机客户端里填写 **Kuki 站点地址**（不要带 `/api`），使用 Kuki 账号和密码登录，即可看到海报、电影、剧集、季、集并直接播放。
+- **登录与会话**：`POST /Users/AuthenticateByName` 复用 Kuki 用户名/邮箱 + Argon2 密码校验、登录限流与 `auth.login` / `auth.login_failed` 审计；登录成功后返回独立 Jellyfin `AccessToken`（数据库 `jellyfin_sessions` 只存 SHA-256 哈希，30 天有效，`Sessions/Logout` 或过期清理后立即失效）。`/Users/Public` 固定返回空数组，避免用户名枚举；账号被禁用、删除或无 `media:read` 权限时 token 立即不可用。
+- **媒体来源与存储边界**：媒体库直接扫描 `STRM_ROOT_DIR`（Compose 下 `/app/strm`，宿主机 `./strm`）的目录结构、`.strm`、`tvshow.nfo` / `movie.nfo` 与 `poster.jpg` / `poster.png` / `folder.jpg`；标题、年份、简介与海报都只读磁盘，**不把 TMDB 元数据写入数据库**。数据库只新增 `jellyfin_sessions`（客户端登录会话）和 `jellyfin_progress`（按用户 + 条目保存播放位置与是否看完）。
+- **播放链路**：`PlaybackInfo` 返回 `{APP_BASE_URL 或请求 Host}/api/play/u/{play_key}/strm/{strm_file_id}`，并声明仅 `SupportsDirectPlay=true` / `SupportsDirectStream=true`、`SupportsTranscoding=false`。客户端跟随 302 访问用户自己的网盘直链；自动分享、用户 CK 转存、失败冷却、503 + `Retry-After`、看完清理仍完全复用现有 STRM 分享与播放链路，Jellyfin 只是多了一个入口。播放成功写入 `play_records`，`User-Agent` 含 `jellyfin` 时归类为 `Jellyfin`。
+- **已实现的接口**（根路径，不在 `/api` 下）：`System/Info/Public`、`System/Info`、`System/Ping`、`Branding/Configuration`、`Users/Public`、`Users/AuthenticateByName`、`Users/Me`、`Users/{userId}`、`Users/{userId}/Views`、`UserViews`、`Users/{userId}/Items`（含 `Resume` / `Latest`）、`Items`（含 `Resume` / `Latest`）、`Items/{id}`、`Shows/{seriesId}/Seasons`、`Shows/{seriesId}/Episodes`、`Items/{id}/Images/{type}`、`Items/{id}/PlaybackInfo`、`Users/{userId}/Items/{id}/PlaybackInfo`、`Sessions/Playing|Progress|Stopped|Ping|Logout`、`Sessions/Capabilities|Capabilities/Full`。未实现的 Jellyfin 根路径返回 JSON 404，不会被前端 SPA fallback 伪装成 200 HTML。
+- **限制（MVP）**：只支持 Direct Play，不提供服务端转码、音频转码、字幕转换或 HLS；`MediaStreams` 的编码/HDR/分辨率仅按网盘文件名启发式猜测，尚未接入 ffprobe 真实探测。MKV 内嵌字幕、PGS/ASS、Dolby Vision/HDR、DTS/TrueHD 等最终由客户端硬件解码与客户端能力决定，Kuki 只负责 302。真实 Android/iOS Jellyfin 客户端兼容性仍需真机联调，缺的端点可按实际报错补充。
+- **部署注意**：Jellyfin 客户端必须能访问 `APP_BASE_URL` 对应的公网 HTTPS 域名（面板会优先使用请求 `Host` 与 `X-Forwarded-Proto`，反代请正确传递这两个头）；登录后 302 的目标是用户网盘 CDN 直链，需要客户端与用户网盘网络可达。该功能不需要新增环境变量。

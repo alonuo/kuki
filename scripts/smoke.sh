@@ -492,6 +492,98 @@ test -f "$SCRAPE_LOCAL/三体重置 (2024)/tvshow.nfo" || { echo "FAIL: tv nfo m
 echo "OK: nfo files written into template dirs"
 expect_eq "$(find "$SCRAPE_LOCAL" -type f -name 'poster.jpg' | wc -l | tr -d ' ')" "0" "poster download disabled respected"
 
+# 14d-4. Jellyfin 兼容网关：Kuki 账号登录、海报/剧集浏览、Direct Play 302 与播放进度
+printf '\xff\xd8\xff\xd9' > "$SCRAPE_LOCAL/星际穿越 IMAX (2014)/poster.jpg"
+printf '\xff\xd8\xff\xd9' > "$SCRAPE_LOCAL/三体重置 (2024)/poster.jpg"
+
+jf_public=$(curl -sS "$BASE/System/Info/Public")
+expect_eq "$(echo "$jf_public" | jq -r .ServerName)" "Kuki" "jellyfin public info server name"
+expect_eq "$(echo "$jf_public" | jq -r .ProductName)" "Jellyfin Server" "jellyfin public info product"
+expect_eq "$(echo "$jf_public" | jq -r .StartupWizardCompleted)" "true" "jellyfin public info startup completed"
+expect_eq "$(curl -sS "$BASE/Users/Public")" "[]" "jellyfin public users empty"
+expect_eq "$(curl -sS "$BASE/System/Ping")" "Jellyfin Server" "jellyfin ping text"
+
+code=$(curl -sS -o "$JARS/jf_unknown.json" -w '%{http_code} %{content_type}' "$BASE/System/NotImplemented")
+expect_eq "$code" "404 application/json" "unknown jellyfin endpoint returns JSON 404"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/Users/Me")
+expect_eq "$code" "401" "jellyfin me without token rejected"
+
+jf_login=$(curl -sS -X POST "$BASE/Users/AuthenticateByName" \
+  -H "Content-Type: application/json" \
+  -H 'X-Emby-Authorization: MediaBrowser Client="Kuki Smoke", Device="CI", DeviceId="kuki-smoke-jf", Version="1.0"' \
+  -d '{"Username":"alice","Pw":"Alice@12345"}')
+expect_eq "$(echo "$jf_login" | jq -r .User.Name)" "alice" "jellyfin login with kuki account"
+expect_eq "$(echo "$jf_login" | jq -r '.ServerId | length')" "32" "jellyfin login returns server id"
+JF_TOKEN=$(echo "$jf_login" | jq -r .AccessToken)
+JF_UID=$(echo "$jf_login" | jq -r .User.Id)
+test -n "$JF_TOKEN" && [ "$JF_TOKEN" != "null" ] || { echo "FAIL: jellyfin access token missing"; exit 1; }
+test -n "$JF_UID" && [ "$JF_UID" != "null" ] || { echo "FAIL: jellyfin user id missing"; exit 1; }
+echo "OK: jellyfin login returns token and user id"
+
+expect_eq "$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/Me" | jq -r .Name)" "alice" "jellyfin me uses token header"
+jf_views=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/$JF_UID/Views")
+expect_eq "$(echo "$jf_views" | jq -r '.Items | length')" "2" "jellyfin views returns two libraries"
+expect_eq "$(echo "$jf_views" | jq -r '[.Items[].CollectionType] | sort | join(",")')" "movies,tvshows" "jellyfin views include movies and tvshows"
+
+jf_movies=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/$JF_UID/Items?IncludeItemTypes=Movie&limit=100")
+STAR_ID=$(echo "$jf_movies" | jq -r '[.Items[] | select(.Name=="星际穿越 IMAX")][0].Id // empty')
+test -n "$STAR_ID" && [ "$STAR_ID" != "null" ] || { echo "FAIL: jellyfin movie not found"; echo "$jf_movies"; exit 1; }
+expect_eq "$(echo "$jf_movies" | jq -r --arg id "$STAR_ID" '[.Items[] | select(.Id==$id)][0].ProductionYear')" "2014" "jellyfin movie year from nfo"
+expect_eq "$(echo "$jf_movies" | jq -r --arg id "$STAR_ID" '([.Items[] | select(.Id==$id)][0].PrimaryImageTag | length) > 0')" "true" "jellyfin movie has primary image tag"
+jf_img=$(curl -sS -o "$JARS/jf_poster.jpg" -w '%{http_code} %{content_type}' -H "X-Emby-Token: $JF_TOKEN" "$BASE/Items/$STAR_ID/Images/Primary?maxWidth=300")
+expect_eq "$jf_img" "200 image/jpeg" "jellyfin poster image served"
+test "$(wc -c < "$JARS/jf_poster.jpg" | tr -d ' ')" -gt 0 || { echo "FAIL: jellyfin poster response empty"; exit 1; }
+echo "OK: jellyfin poster response has bytes"
+
+jf_series=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/$JF_UID/Items?IncludeItemTypes=Series&limit=100")
+SERIES_ID=$(echo "$jf_series" | jq -r '[.Items[] | select(.Name=="三体重置")][0].Id // empty')
+test -n "$SERIES_ID" && [ "$SERIES_ID" != "null" ] || { echo "FAIL: jellyfin series not found"; echo "$jf_series"; exit 1; }
+expect_eq "$(echo "$jf_series" | jq -r '.Items | length')" "1" "jellyfin series library lists one series"
+jf_seasons=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Shows/$SERIES_ID/Seasons?UserId=$JF_UID")
+expect_eq "$(echo "$jf_seasons" | jq -r '.Items | length')" "1" "jellyfin series lists one season"
+expect_eq "$(echo "$jf_seasons" | jq -r '.Items[0].IndexNumber')" "1" "jellyfin season index is 1"
+SEASON_ID=$(echo "$jf_seasons" | jq -r '.Items[0].Id')
+test -n "$SEASON_ID" && [ "$SEASON_ID" != "null" ] || { echo "FAIL: jellyfin season id missing"; exit 1; }
+jf_episodes=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Shows/$SERIES_ID/Episodes?SeasonId=$SEASON_ID&UserId=$JF_UID")
+expect_eq "$(echo "$jf_episodes" | jq -r '.Items | length')" "2" "jellyfin season lists two episodes"
+expect_eq "$(echo "$jf_episodes" | jq -r '[.Items[].IndexNumber] | sort | join(",")')" "1,2" "jellyfin episode indexes are 1 and 2"
+EP_ID=$(echo "$jf_episodes" | jq -r '[.Items[] | select(.IndexNumber==1)][0].Id // empty')
+test -n "$EP_ID" && [ "$EP_ID" != "null" ] || { echo "FAIL: jellyfin episode id missing"; exit 1; }
+
+jf_pb=$(curl -sS -X POST -H "X-Emby-Token: $JF_TOKEN" -H "Content-Type: application/json" \
+  -d '{}' "$BASE/Items/$EP_ID/PlaybackInfo?UserId=$JF_UID")
+expect_eq "$(echo "$jf_pb" | jq -r '.MediaSources[0].SupportsDirectPlay')" "true" "jellyfin playback info supports direct play"
+expect_eq "$(echo "$jf_pb" | jq -r '.MediaSources[0].SupportsTranscoding')" "false" "jellyfin playback info disables transcoding"
+JF_PLAY_URL=$(echo "$jf_pb" | jq -r '.MediaSources[0].Path // empty')
+echo "$JF_PLAY_URL" | grep -q '/api/play/u/' || { echo "FAIL: jellyfin playback path missing kuki play url"; echo "$jf_pb"; exit 1; }
+echo "OK: jellyfin playback path uses kuki play url"
+outjf=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -A 'Jellyfin/10.9' "$JF_PLAY_URL")
+code="${outjf%% *}"
+loc="${outjf#* }"
+expect_eq "$code" "302" "jellyfin direct play path redirects (302)"
+echo "$loc" | grep -q "mock.cdn.local" && echo "OK: jellyfin direct play redirects to user cloud link" || { echo "FAIL: unexpected jellyfin redirect '$loc'"; exit 1; }
+
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "X-Emby-Token: $JF_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"ItemId\":\"$EP_ID\",\"PositionTicks\":123456789000,\"PlayedToCompletion\":false}" "$BASE/Sessions/Playing/Stopped")
+expect_eq "$code" "204" "jellyfin playing stopped accepts progress"
+jf_item=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/$JF_UID/Items/$EP_ID")
+expect_eq "$(echo "$jf_item" | jq -r .UserData.PlaybackPositionTicks)" "123456789000" "jellyfin progress persisted"
+expect_eq "$(echo "$jf_item" | jq -r .UserData.Played)" "false" "jellyfin progress not marked played"
+jf_resume=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/$JF_UID/Items/Resume?limit=50")
+expect_eq "$(echo "$jf_resume" | jq -r --arg id "$EP_ID" '[.Items[] | select(.Id==$id)] | length')" "1" "jellyfin resume lists in-progress item"
+
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "X-Emby-Token: $JF_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"ItemId\":\"$EP_ID\",\"PositionTicks\":123456789000,\"PlayedToCompletion\":true}" "$BASE/Sessions/Playing/Stopped")
+expect_eq "$code" "204" "jellyfin playing stopped accepts completion"
+expect_eq "$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/$JF_UID/Items/$EP_ID" | jq -r .UserData.Played)" "true" "jellyfin progress marked played"
+jf_resume2=$(curl -sS -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/$JF_UID/Items/Resume?limit=50")
+expect_eq "$(echo "$jf_resume2" | jq -r --arg id "$EP_ID" '[.Items[] | select(.Id==$id)] | length')" "0" "jellyfin resume hides played item"
+
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "X-Emby-Token: $JF_TOKEN" "$BASE/Sessions/Logout")
+expect_eq "$code" "204" "jellyfin logout succeeds"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H "X-Emby-Token: $JF_TOKEN" "$BASE/Users/Me")
+expect_eq "$code" "401" "jellyfin token invalid after logout"
+
 delr=$(api "$ADMIN_JAR" DELETE "/api/strm/rules/$RULE1_ID")
 expect_eq "$(echo "$delr" | jq -r .ok)" "true" "admin deletes ignore rule"
 api "$ADMIN_JAR" DELETE "/api/strm/rules/$RULE2_ID" >/dev/null

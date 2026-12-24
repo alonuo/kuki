@@ -14,6 +14,7 @@ pub mod players;
 pub mod play_api;
 pub mod settings;
 pub mod archive;
+pub mod jellyfin;
 
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},

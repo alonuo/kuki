@@ -9,6 +9,7 @@ mod crypto_m115;
 mod db_admin;
 mod error;
 mod http;
+mod jellyfin;
 mod mail;
 mod models;
 mod pay;
@@ -140,9 +141,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let api = routes::api_router().layer(middleware::from_fn(routes::csrf_guard));
+    let jellyfin_api = routes::jellyfin::router();
 
     let dist = std::path::PathBuf::from(&state.cfg().frontend_dist);
-    let mut app = Router::new().nest("/api", api);
+    let mut app = Router::new()
+        .nest("/api", api)
+        .merge(jellyfin_api);
     if dist.join("index.html").exists() {
         let serve = ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html")));
         app = app.fallback_service(serve);
@@ -160,6 +164,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             state.clone(),
             routes::client_ip_guard,
         ))
+        .layer(middleware::from_fn(routes::jellyfin::fallback_guard))
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
 
@@ -465,7 +470,10 @@ async fn cleanup_expired(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
-    let expired_sessions = sessions.rows_affected();
+    let jellyfin_sessions = sqlx::query("DELETE FROM jellyfin_sessions WHERE expires_at < now()")
+        .execute(pool)
+        .await?;
+    let expired_sessions = sessions.rows_affected() + jellyfin_sessions.rows_affected();
     let expired_reset_tokens = tokens.rows_affected();
     if expired_sessions + expired_reset_tokens > 0 {
         tracing::info!(
