@@ -12,7 +12,7 @@ rustup target add wasm32-unknown-unknown
 
 if [ ! -f .env ]; then
   cat > .env <<'EOF'
-DATABASE_URL=postgres://postgres:postgres@db:5432/muvisle
+DATABASE_URL=postgres://postgres:postgres@db:5432/kuki
 PORT=3000
 APP_ENV=development
 ADMIN_USERNAME=admin

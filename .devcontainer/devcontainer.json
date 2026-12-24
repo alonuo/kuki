@@ -1,5 +1,5 @@
 {
-  "name": "muvisle",
+  "name": "kuki",
   "dockerComposeFile": "docker-compose.yml",
   "service": "workspace",
   "workspaceFolder": "/workspace",

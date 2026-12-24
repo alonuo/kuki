@@ -19,16 +19,16 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: muvisle
+          POSTGRES_DB: kuki
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d muvisle"
+          --health-cmd "pg_isready -U postgres -d kuki"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
     env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/muvisle
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/kuki
       APP_ENV: development
       PORT: "3000"
       ADMIN_USERNAME: admin
@@ -59,7 +59,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: muvisle-backend-lock
+          name: kuki-backend-lock
           path: backend/Cargo.lock
           if-no-files-found: ignore
 
@@ -85,13 +85,13 @@ jobs:
       - name: 上传前端产物
         uses: actions/upload-artifact@v4
         with:
-          name: muvisle-frontend-dist
+          name: kuki-frontend-dist
           path: frontend/dist
       - name: 上传 Cargo.lock
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: muvisle-frontend-lock
+          name: kuki-frontend-lock
           path: frontend/Cargo.lock
           if-no-files-found: ignore
 

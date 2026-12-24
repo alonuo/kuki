@@ -197,9 +197,9 @@ fn LoginPage() -> impl IntoView {
         <div class="auth-wrap">
             <div class="auth-card">
                 <div class="brand">
-                    <div class="brand-logo">"M"</div>
+                    <div class="brand-logo">"K"</div>
                     <div>
-                        <h1>"幕岛"</h1>
+                        <h1>"曲奇"</h1>
                         <p class="muted">"Rust · axum · PostgreSQL · Leptos"</p>
                     </div>
                 </div>
@@ -354,8 +354,8 @@ fn Shell(me: Me) -> impl IntoView {
         <div class="layout">
             <aside class="sidebar">
                 <div class="side-brand">
-                    <div class="brand-logo small">"M"</div>
-                    <span>"幕岛"</span>
+                    <div class="brand-logo small">"K"</div>
+                    <span>"曲奇"</span>
                 </div>
                 <nav class="nav">
                     {can_media.then(|| view! {

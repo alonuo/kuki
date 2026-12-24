@@ -1,8 +1,8 @@
 [package]
-name = "muvisle"
+name = "kuki"
 version = "0.1.0"
 edition = "2021"
-description = "幕岛后端：axum + sqlx(PostgreSQL) + Argon2 + RBAC + 审计日志"
+description = "曲奇后端：axum + sqlx(PostgreSQL) + Argon2 + RBAC + 审计日志"
 
 [dependencies]
 axum = "0.8"

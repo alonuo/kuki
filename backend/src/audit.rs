@@ -1,11 +1,11 @@
 use axum::http::HeaderMap;
 use sqlx::PgPool;
 
-/// 客户端 IP：优先使用服务端中间件注入的 `x-muvisle-client-ip`（真实 TCP 对端地址；
+/// 客户端 IP：优先使用服务端中间件注入的 `x-kuki-client-ip`（真实 TCP 对端地址；
 /// 仅在显式启用 TRUST_PROXY_HEADERS 时才采信 X-Forwarded-For）；没有该头时才回退到代理头。
 pub fn client_ip(headers: &HeaderMap) -> String {
     if let Some(value) = headers
-        .get("x-muvisle-client-ip")
+        .get("x-kuki-client-ip")
         .and_then(|v| v.to_str().ok())
     {
         let value = value.trim();
@@ -70,7 +70,7 @@ mod tests {
     fn injected_client_ip_wins_over_forwarded_for() {
         let mut h = HeaderMap::new();
         h.insert("x-forwarded-for", HeaderValue::from_static("1.2.3.4"));
-        h.insert("x-muvisle-client-ip", HeaderValue::from_static("10.0.0.9"));
+        h.insert("x-kuki-client-ip", HeaderValue::from_static("10.0.0.9"));
         assert_eq!(client_ip(&h), "10.0.0.9");
         let mut h2 = HeaderMap::new();
         h2.insert(

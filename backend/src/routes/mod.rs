@@ -169,7 +169,7 @@ async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
 
-/// 轻量 CSRF 防护：所有写操作必须带自定义请求头 `x-requested-with: muvisle`。
+/// 轻量 CSRF 防护：所有写操作必须带自定义请求头 `x-requested-with: kuki`。
 /// 跨站表单/简单请求无法伪造自定义头，配合 SameSite=Strict 会话 Cookie 使用。
 pub async fn csrf_guard(req: Request, next: Next) -> Response {
     let method = req.method().clone();
@@ -186,7 +186,7 @@ pub async fn csrf_guard(req: Request, next: Next) -> Response {
             .headers()
             .get("x-requested-with")
             .and_then(|v| v.to_str().ok())
-            .map(|v| v.eq_ignore_ascii_case("muvisle"))
+            .map(|v| v.eq_ignore_ascii_case("kuki"))
             .unwrap_or(false);
         if !ok {
             return ApiError::forbidden("缺少 CSRF 保护头（x-requested-with）").into_response();
@@ -196,7 +196,7 @@ pub async fn csrf_guard(req: Request, next: Next) -> Response {
 }
 
 /// 记录真实客户端 IP：默认使用 TCP 对端地址（ConnectInfo）；只有显式启用 TRUST_PROXY_HEADERS
-/// （开发/测试默认启用）时才采信 X-Forwarded-For。结果写入内部头 `x-muvisle-client-ip`，
+/// （开发/测试默认启用）时才采信 X-Forwarded-For。结果写入内部头 `x-kuki-client-ip`，
 /// 客户端伪造的同名头会被覆盖，避免通过伪造 IP 绕过登录限流或污染审计日志。
 pub async fn client_ip_guard(
     State(state): State<AppState>,
@@ -221,11 +221,11 @@ pub async fn client_ip_guard(
     match forwarded.or(peer) {
         Some(ip) => {
             if let Ok(value) = HeaderValue::from_str(&ip) {
-                req.headers_mut().insert("x-muvisle-client-ip", value);
+                req.headers_mut().insert("x-kuki-client-ip", value);
             }
         }
         None => {
-            req.headers_mut().remove("x-muvisle-client-ip");
+            req.headers_mut().remove("x-kuki-client-ip");
         }
     }
     next.run(req).await

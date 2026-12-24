@@ -268,7 +268,7 @@ pub async fn backup(
     let body = serde_json::to_string(&backup)
         .map_err(|e| ApiError::internal(format!("备份序列化失败：{e}")))?;
     let filename = format!(
-        "muvisle-backup-{}.json",
+        "kuki-backup-{}.json",
         chrono::Utc::now().format("%Y%m%d%H%M%S")
     );
     audit::log(
@@ -387,7 +387,7 @@ pub async fn get_connection(
         .database_url
         .parse::<sqlx::postgres::PgConnectOptions>()
         .map_err(|e| ApiError::internal(format!("当前数据库连接串解析失败：{e}")))?;
-    let database = opts.get_database().unwrap_or("muvisle").to_string();
+    let database = opts.get_database().unwrap_or("kuki").to_string();
     let saved = config::load_saved_db_config(&cfg.db_config_file).map(|s| saved_view(&s));
     Ok(Json(ConnectionInfo {
         source: cfg.db_source.clone(),

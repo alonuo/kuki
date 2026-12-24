@@ -18,7 +18,7 @@ FROM debian:bookworm-slim AS runtime
 RUN useradd -r -u 10001 app && mkdir -p /app/strm_library /app/data && chown -R app:app /app
 WORKDIR /app
 
-COPY --from=builder /src/backend/target/release/muvisle /usr/local/bin/muvisle
+COPY --from=builder /src/backend/target/release/kuki /usr/local/bin/kuki
 COPY --from=builder /src/frontend/dist /app/dist
 
 ENV FRONTEND_DIST=/app/dist \
@@ -30,4 +30,4 @@ ENV FRONTEND_DIST=/app/dist \
 USER app
 EXPOSE 3000
 
-CMD ["muvisle"]
+CMD ["kuki"]

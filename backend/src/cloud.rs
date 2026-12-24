@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::error::ApiError;
 
 /// 开发环境未配置 CK_ENCRYPTION_KEY 时使用的占位密钥；生产环境禁止使用。
-pub const DEV_FALLBACK_SECRET: &str = "muvisle-dev-insecure-cookie-key-change-me";
+pub const DEV_FALLBACK_SECRET: &str = "kuki-dev-insecure-cookie-key-change-me";
 
 pub fn validate_provider(provider: &str) -> Result<&'static str, ApiError> {
     match provider {
@@ -21,8 +21,9 @@ pub fn validate_provider(provider: &str) -> Result<&'static str, ApiError> {
     }
 }
 
-/// 派生加密密钥的域分隔前缀（v1）；兼容旧名 `yunmu` / `user-panel` 时期的密文解密。
-const CK_KEY_PREFIX: &[u8] = b"muvisle-ck-key-v1:";
+/// 派生加密密钥的域分隔前缀（v1）；兼容旧名 `muvisle` / `yunmu` / `user-panel` 时期的密文解密。
+const CK_KEY_PREFIX: &[u8] = b"kuki-ck-key-v1:";
+const CK_KEY_PREFIX_LEGACY_MUVISLE: &[u8] = b"muvisle-ck-key-v1:";
 const CK_KEY_PREFIX_LEGACY_YUNMU: &[u8] = b"yunmu-ck-key-v1:";
 const CK_KEY_PREFIX_LEGACY_USER_PANEL: &[u8] = b"user-panel-ck-key-v1:";
 
@@ -146,9 +147,10 @@ pub fn decrypt_cookie(secret: &str, encoded: &str) -> Result<String, ApiError> {
     }
     let (nonce_bytes, ciphertext) = data.split_at(12);
     let nonce = Nonce::from_slice(nonce_bytes);
-    // 依次尝试新前缀与旧名（yunmu / user-panel）前缀派生的密钥：兼容升级前的 CK / Emby API Key 密文
+    // 依次尝试新前缀与旧名（muvisle / yunmu / user-panel）前缀派生的密钥：兼容升级前的 CK / Emby API Key 密文
     for key in [
         derive_key(secret),
+        derive_key_with(CK_KEY_PREFIX_LEGACY_MUVISLE, secret),
         derive_key_with(CK_KEY_PREFIX_LEGACY_YUNMU, secret),
         derive_key_with(CK_KEY_PREFIX_LEGACY_USER_PANEL, secret),
     ] {
@@ -195,7 +197,11 @@ mod tests {
         use aes_gcm::aead::{Aead, KeyInit};
         use rand::RngCore;
         let secret = "unit-test-secret";
-        for legacy in [CK_KEY_PREFIX_LEGACY_YUNMU, CK_KEY_PREFIX_LEGACY_USER_PANEL] {
+        for legacy in [
+            CK_KEY_PREFIX_LEGACY_MUVISLE,
+            CK_KEY_PREFIX_LEGACY_YUNMU,
+            CK_KEY_PREFIX_LEGACY_USER_PANEL,
+        ] {
             let key = derive_key_with(legacy, secret);
             let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
             let mut nonce_bytes = [0u8; 12];
@@ -206,7 +212,7 @@ mod tests {
             out.extend_from_slice(&nonce_bytes);
             out.extend_from_slice(&ct);
             let encoded = B64.encode(out);
-            // 旧名 yunmu / user-panel 前缀加密的历史密文仍可被解密（升级兼容）
+            // 旧名 muvisle / yunmu / user-panel 前缀加密的历史密文仍可被解密（升级兼容）
             assert_eq!(decrypt_cookie(secret, &encoded).unwrap(), COOKIE_115);
         }
     }

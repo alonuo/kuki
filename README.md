@@ -1,11 +1,11 @@
-# 幕岛（muvisle）
+# 曲奇（kuki）
 
-幕岛（muvisle）是一套基于 Rust 的全栈用户与网盘影音管理面板：
+曲奇（kuki）是一套基于 Rust 的全栈用户与网盘影音管理面板：
 
 - **后端**：`axum 0.8` + `sqlx 0.8`（PostgreSQL）+ `Argon2` 密码哈希 + 自建数据库会话
 - **前端**：`Leptos 0.6`（CSR / WASM）+ `Trunk`，由后端同源托管静态文件
 - **功能**：登录 / 注册 / 登出、修改密码、忘记密码（重置令牌）、用户增删改查、角色与权限（RBAC）、审计日志
-- **部署（仅 Docker）**：GitHub Actions 自动编译 / 单元测试 / 冒烟测试 / 推送 GHCR 预构建镜像（`ghcr.io/<owner>/muvisle:latest`）；部署只需 Docker（Compose 一键起「面板 + PostgreSQL」两个容器，或对接已有 PostgreSQL 只起面板容器），无需本地装 Rust，也无需提前准备 `.env` 与任何 key
+- **部署（仅 Docker）**：GitHub Actions 自动编译 / 单元测试 / 冒烟测试 / 推送 GHCR 预构建镜像（`ghcr.io/<owner>/kuki:latest`）；部署只需 Docker（Compose 一键起「面板 + PostgreSQL」两个容器，或对接已有 PostgreSQL 只起面板容器），无需本地装 Rust，也无需提前准备 `.env` 与任何 key
 
 > 仓库公开时 GitHub Actions 分钟数不限量；私有仓库每月也有 2000 分钟免费额度，通常够用。
 
@@ -20,12 +20,12 @@
 | 审计日志 | 登录成功/失败、注册、登出、密码修改/重置、用户与角色写操作、资源 / 网盘 / 挂载 / STRM / 支付 / 数据库管理等操作，分页查看 |
 | 数据库管理 | 仅 `db:manage` 管理员可见「数据库管理」页：PostgreSQL 概览（版本 / 容量 / 连接 / 表数量）、会话列表与终止、表结构与索引、表数据分页 / 排序 / 模糊搜索、导出 JSON、ANALYZE / VACUUM 维护、SQL 终端（默认只读，勾选后可写，单条语句 + 超时保护），全部操作写入审计日志 |
 | 播放器对接 | 管理员「播放器对接」页配置 Emby 服务器（地址 + 加密存储的 API Key；测试连接 / 媒体库 / 触发扫描 / 正在播放会话）与 Infuse / SenPlayer / Hills / 通用播放器的 URL Scheme 跳转模板；用户「播放器」页为已转存到本人网盘的资源生成**签名播放链接**（HMAC-SHA256 + 有效期），外部播放器免登录访问即实时换取最新网盘直链并 302 跳转；权限码 `player:manage`，相关操作写入审计日志 |
-| 安全 | 所有写请求要求自定义头 `x-requested-with: muvisle`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
+| 安全 | 所有写请求要求自定义头 `x-requested-with: kuki`（CSRF 防护）；会话 Cookie 仅存 SHA-256 哈希；生产环境可用 `COOKIE_SECURE=true` |
 
 ## 目录结构
 
 ```
-muvisle/
+kuki/
 ├─ backend/                 # axum 后端
 │  ├─ migrations/           # sqlx 数据库迁移（启动时自动执行）
 │  └─ src/
@@ -46,20 +46,20 @@ muvisle/
 └─ .env.example
 ```
 
-## 更名说明（user-panel → 云幕/yunmu → 幕岛/muvisle）与兼容性
+## 更名说明（user-panel → 云幕/yunmu → 幕岛/muvisle → 曲奇/kuki）与兼容性
 
-项目原名 `user-panel`，后更名 **云幕（yunmu）**，现整体更名为 **幕岛（Muvisle / muvisle）**：仓库、二进制、镜像、默认数据库名、协议头等全部统一。历史名称的兼容策略如下：
+项目最初为 `user-panel`，随后更名 **云幕（yunmu）**、**幕岛（Muvisle / muvisle）**，现整体更名为 **曲奇（Kuki / kuki）**：仓库、二进制、镜像、默认数据库名、协议头等全部统一。历史名称的兼容策略如下：
 
-- **仓库 / 镜像**：`alonuo/muvisle`；镜像 `ghcr.io/alonuo/muvisle:latest`（旧 `user-panel` / `yunmu` 镜像不再更新；首次发布后请到 GitHub Packages 把 `muvisle` 包设为 Public）。
-- **二进制 / 包名**：后端可执行文件 `muvisle`（原 `user-panel-backend` / `yunmu`），前端包 `muvisle-frontend`；CI 产物 `muvisle-frontend-dist`、`muvisle-backend-lock`、`muvisle-frontend-lock`。
-- **环境变量 / 协议**：`MUVISLE_IMAGE`、`MUVISLE_SKIP_PULL`；CSRF 自定义头值 `x-requested-with: muvisle`；会话 Cookie `ms_session`（旧 `ym_session` 升级后需重新登录）；内部客户端 IP 头 `x-muvisle-client-ip`。
-- **默认数据库**：`muvisle`（Compose 默认账号/密码示例 `muvisle` / `muvisle_change_me`）；Docker Compose 项目名固定为 `muvisle`（默认卷名 `muvisle_pgdata` / `muvisle_appdata` / `muvisle_strm_library`）。
-- **备份格式**：新导出为 `muvisle-backup`；**旧 `yunmu-backup` 与 `user-panel-backup` 的 JSON 备份仍可直接恢复**。
-- **密文兼容**：新密文使用 `muvisle-ck-key-v1:` 前缀；解密仍兼容旧 `yunmu-ck-key-v1:` 与 `user-panel-ck-key-v1:` 前缀（只要 `CK_ENCRYPTION_KEY` 未更换，已保存的网盘 CK / Emby API Key 无需重新绑定）。
-- **播放签名链接**：旧签名前缀 `yunmu-play-link-v1|`（以及更早的 `user-panel-play-link-v1|`）已更换为 `muvisle-play-link-v1|`；升级前生成的播放器签名链接会失效，重新生成即可。
-- **已有 yunmu / user-panel 部署升级**：
-  - 已有数据库：在 `.env` 显式设置 `DATABASE_URL=.../你的旧库名`（或 `PGDATABASE=yunmu` / `PGDATABASE=user_panel`），或执行 `ALTER DATABASE yunmu RENAME TO muvisle;`（连接用户需有权限）；也可用面板「数据库管理 → 备份与恢复」导出后在新库恢复（旧格式备份可直接恢复）。
-  - 已有 Compose 数据卷：项目名变更后默认卷名由 `yunmu_*` / `user-panel_*` 变为 `muvisle_*`；可把旧卷数据复制到新卷，或用面板 JSON 备份迁移。
+- **仓库 / 镜像**：`alonuo/kuki`；镜像 `ghcr.io/alonuo/kuki:latest`（旧 `user-panel` / `yunmu` / `muvisle` 镜像不再更新；首次发布后请到 GitHub Packages 把 `kuki` 包设为 Public）。
+- **二进制 / 包名**：后端可执行文件 `kuki`（原 `user-panel-backend` / `yunmu` / `muvisle`），前端包 `kuki-frontend`；CI 产物 `kuki-frontend-dist`、`kuki-backend-lock`、`kuki-frontend-lock`。
+- **环境变量 / 协议**：`KUKI_IMAGE`、`KUKI_SKIP_PULL`；CSRF 自定义头值 `x-requested-with: kuki`；会话 Cookie `kuki_session`（旧 `ms_session` / `ym_session` 升级后需重新登录）；内部客户端 IP 头 `x-kuki-client-ip`。
+- **默认数据库**：`kuki`（Compose 默认账号/密码示例 `kuki` / `kuki_change_me`）；Docker Compose 项目名固定为 `kuki`（默认卷名 `kuki_pgdata` / `kuki_appdata` / `kuki_strm_library`）。
+- **备份格式**：新导出为 `kuki-backup`；**旧 `muvisle-backup`、`yunmu-backup` 与 `user-panel-backup` 的 JSON 备份仍可直接恢复**。
+- **密文兼容**：新密文使用 `kuki-ck-key-v1:` 前缀；解密仍兼容旧 `muvisle-ck-key-v1:`、`yunmu-ck-key-v1:` 与 `user-panel-ck-key-v1:` 前缀（只要 `CK_ENCRYPTION_KEY` 未更换，已保存的网盘 CK / Emby API Key 无需重新绑定）。
+- **播放签名链接**：签名前缀换为 `kuki-play-link-v1|`（旧 `muvisle-` / `yunmu-` / `user-panel-` 前缀链接会失效，重新生成即可）。
+- **已有旧部署升级**：
+  - 已有数据库：在 `.env` 显式设置 `DATABASE_URL=.../你的旧库名`（或 `PGDATABASE=muvisle` / `yunmu` / `user_panel`），或执行 `ALTER DATABASE muvisle RENAME TO kuki;`（或对应旧库名；连接用户需有权限）；也可用面板「数据库管理 → 备份与恢复」导出后在新库恢复（旧格式备份可直接恢复）。
+  - 已有 Compose 数据卷：项目名变更后默认卷名由 `muvisle_*` / `yunmu_*` / `user-panel_*` 变为 `kuki_*`；可把旧卷数据复制到新卷，或用面板 JSON 备份迁移。
 
 ## 快速开始
 
@@ -69,18 +69,18 @@ muvisle/
 
 前提：装好 **Docker**（含 `docker compose` 插件；Windows / macOS 用 Docker Desktop）。
 
-1. 克隆仓库：`git clone https://github.com/alonuo/muvisle.git && cd muvisle`
+1. 克隆仓库：`git clone https://github.com/alonuo/kuki.git && cd kuki`
 2. 一键启动：`bash scripts/docker-up.sh`（Windows PowerShell：`.\scripts\docker-up.ps1`）
 3. 查看初始管理员密码并打开 <http://localhost:3000> 登录（用户名 `admin`）：`docker compose logs app | grep 随机密码`
 
-脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/muvisle:latest`**（每次 main 分支 CI 自动构建发布，无需本地编译 Rust）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 启动 `db` 与 `app` 两个容器并打印初始密码。
+脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/kuki:latest`**（每次 main 分支 CI 自动构建发布，无需本地编译 Rust）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 启动 `db` 与 `app` 两个容器并打印初始密码。
 
 ### 手动 Docker Compose（与一键脚本等价）
 
-仓库根目录自带 `docker-compose.yml`（Compose 项目名 `muvisle`，只有 `app` 面板 + `db` PostgreSQL 16 两个服务；数据库与 STRM 媒体库用命名卷持久化）：
+仓库根目录自带 `docker-compose.yml`（Compose 项目名 `kuki`，只有 `app` 面板 + `db` PostgreSQL 16 两个服务；数据库与 STRM 媒体库用命名卷持久化）：
 
 ```bash
-docker compose up -d               # 默认拉取预构建镜像（ghcr.io/alonuo/muvisle:latest），无需编译
+docker compose up -d               # 默认拉取预构建镜像（ghcr.io/alonuo/kuki:latest），无需编译
 # docker compose up -d --build     # 想从本地源码构建镜像（首次需要几分钟）
 docker compose logs app | grep 随机密码   # 取初始管理员（admin）随机密码；设置过 ADMIN_PASSWORD 则用该密码
 ```
@@ -94,18 +94,18 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
   ```bash
   docker compose -f docker-compose.yml -f docker-compose.hostdb.yml up -d
   ```
-  面板只使用目标库（默认 `muvisle`，缺失时仅新建该库本身并维护自己的表），**不会修改或删除服务器上任何其它已有数据库**。凭据/地址不同时在 `.env` 配置 `HOST_PG_URL` 或 `HOST_PG_HOST` / `HOST_PG_PORT` / `HOST_PG_USER` / `HOST_PG_PASSWORD` / `HOST_PG_DATABASE`；想强制用内置库设 `USE_HOST_PG=0`。部署后可在面板「数据库管理 → 连接设置」查看当前连接并预留自定义对接（重启生效）。
+  面板只使用目标库（默认 `kuki`，缺失时仅新建该库本身并维护自己的表），**不会修改或删除服务器上任何其它已有数据库**。凭据/地址不同时在 `.env` 配置 `HOST_PG_URL` 或 `HOST_PG_HOST` / `HOST_PG_PORT` / `HOST_PG_USER` / `HOST_PG_PASSWORD` / `HOST_PG_DATABASE`；想强制用内置库设 `USE_HOST_PG=0`。部署后可在面板「数据库管理 → 连接设置」查看当前连接并预留自定义对接（重启生效）。
 
 要点：
 - **`.env` 同时被 Compose 用于变量替换**：`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`、`APP_PORT`、以及面板的全部环境变量（`ADMIN_*`、`CK_ENCRYPTION_KEY`、`TMDB_API_KEY`、`ALIPAY_*`、`EPAY_*` 等）；`DATABASE_URL` 由 Compose 固定拼成 `postgres://…@db:5432/…`，无需手改。
-- **镜像**：首次发布后请到 GitHub 仓库的 Packages 页面把 `muvisle` 包设为 Public（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）；覆盖镜像地址用 `MUVISLE_IMAGE=...`；不拉镜像直接本地构建用 `MUVISLE_SKIP_PULL=1 bash scripts/docker-up.sh`；预构建镜像目前只发布 `linux/amd64`，ARM 服务器请用 `MUVISLE_SKIP_PULL=1` 本地构建。
+- **镜像**：首次发布后请到 GitHub 仓库的 Packages 页面把 `kuki` 包设为 Public（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）；覆盖镜像地址用 `KUKI_IMAGE=...`；不拉镜像直接本地构建用 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh`；预构建镜像目前只发布 `linux/amd64`，ARM 服务器请用 `KUKI_SKIP_PULL=1` 本地构建。
 - **`APP_ENV=production`**（未设置时的默认值；`.env.example` 也已改为 `production`，安全默认）时禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`（会启动失败），并默认开启 `COOKIE_SECURE`；正式 HTTPS 部署请把 `APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。`CK_ENCRYPTION_KEY` 留空也可用（自动生成密钥文件，见下方「先部署、后填 key」）。
-- **STRM 媒体库**：默认保存在命名卷 `muvisle_strm_library`（容器内 `/app/strm_library`）；要让 Emby / Jellyfin 扫描宿主机目录，把 `docker-compose.yml` 中 `app.volumes` 的 `strm_library:/app/strm_library` 换成 `./strm_library:/app/strm_library`（宿主机目录需对容器内 uid 10001 可写，例如 `sudo chown -R 10001:10001 ./strm_library`）。
-- **数据持久化与升级**：数据库在命名卷 `muvisle_pgdata`（应用数据在 `muvisle_appdata`），`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `docker compose up -d --build` 本地重建），启动时会自动执行新数据库迁移。只有加 `-v` 的 `docker compose down -v` 才会清空数据。
-- **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行在容器内执行：`docker compose exec app muvisle backup /app/data/backup.json` 与 `docker compose exec app muvisle restore /app/data/backup.json`（也接受 `.sql`）。
+- **STRM 媒体库**：默认保存在命名卷 `kuki_strm_library`（容器内 `/app/strm_library`）；要让 Emby / Jellyfin 扫描宿主机目录，把 `docker-compose.yml` 中 `app.volumes` 的 `strm_library:/app/strm_library` 换成 `./strm_library:/app/strm_library`（宿主机目录需对容器内 uid 10001 可写，例如 `sudo chown -R 10001:10001 ./strm_library`）。
+- **数据持久化与升级**：数据库在命名卷 `kuki_pgdata`（应用数据在 `kuki_appdata`），`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `docker compose up -d --build` 本地重建），启动时会自动执行新数据库迁移。只有加 `-v` 的 `docker compose down -v` 才会清空数据。
+- **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行在容器内执行：`docker compose exec app kuki backup /app/data/backup.json` 与 `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql`）。
 - **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS。审计与登录限流默认按 TCP 对端地址识别客户端；若面板前有可信反向代理，请在 `.env` 设置 `TRUST_PROXY_HEADERS=true`（并确保代理覆盖客户端传来的 `X-Forwarded-For`）。
 - **先部署、后填 key（零 key 也能启动）**：`.env` 里 `CK_ENCRYPTION_KEY`、`ADMIN_PASSWORD`、`TMDB_API_KEY`、`SMTP_*`、`ALIPAY_*`、`EPAY_*` 全部可以先留空，直接 `docker compose up -d`：
-  - `CK_ENCRYPTION_KEY` 留空时自动生成并持久化在 `muvisle_appdata` 卷（`/app/data/ck_encryption_key`，重启不变，**请备份该卷**；更换密钥会导致已保存的网盘 CK 无法解密）；
+  - `CK_ENCRYPTION_KEY` 留空时自动生成并持久化在 `kuki_appdata` 卷（`/app/data/ck_encryption_key`，重启不变，**请备份该卷**；更换密钥会导致已保存的网盘 CK 无法解密）；
   - 管理员默认用户名 `admin`；`ADMIN_PASSWORD` 留空时首次启动生成随机密码并只在启动日志打印一次：`docker compose logs app | grep 随机密码`（登录后到「个人中心」修改）；
   - 其余第三方 key 部署后再按需填进 `.env`，执行 `docker compose up -d` 重建容器即可生效（无需重新 build；`PAY_MOCK` / `CLOUD_DRIVER_MOCK` 仅 `APP_ENV=development` 可用）。
 
@@ -115,8 +115,8 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DATABASE_URL` | 自动对接本机 PostgreSQL | PostgreSQL 连接串（如 `postgres://postgres:postgres@localhost:5432/muvisle`）；**留空**时按 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、`postgres`、库 `muvisle`）自动拼装；目标库不存在会自动创建 |
-| `HOST_PG_URL` | `postgres://postgres:postgres@host.docker.internal:5432/muvisle` | 仅 Compose 宿主机库模式：宿主机 PostgreSQL 连接串（容器内视角）；一键脚本探测到本机 5432 时自动启用 `docker-compose.hostdb.yml` |
+| `DATABASE_URL` | 自动对接本机 PostgreSQL | PostgreSQL 连接串（如 `postgres://postgres:postgres@localhost:5432/kuki`）；**留空**时按 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、`postgres`、库 `kuki`）自动拼装；目标库不存在会自动创建 |
+| `HOST_PG_URL` | `postgres://postgres:postgres@host.docker.internal:5432/kuki` | 仅 Compose 宿主机库模式：宿主机 PostgreSQL 连接串（容器内视角）；一键脚本探测到本机 5432 时自动启用 `docker-compose.hostdb.yml` |
 | `USE_HOST_PG` | `auto` | 仅一键脚本：`auto` 自动探测本机 5432；`0` 强制使用内置 postgres 容器；`1` 强制使用宿主机库 |
 | `PORT` | `3000` | 监听端口 |
 | `APP_ENV` | `development` | `production` 时默认关闭令牌回显并开启 Secure Cookie |
@@ -142,7 +142,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 ## API 一览
 
-所有写请求（POST / PUT / PATCH / DELETE）必须携带 `x-requested-with: muvisle`。认证通过会话 Cookie `ms_session`。
+所有写请求（POST / PUT / PATCH / DELETE）必须携带 `x-requested-with: kuki`。认证通过会话 Cookie `kuki_session`。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
@@ -227,9 +227,9 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **CI 三个任务**（`.github/workflows/ci.yml`）：
   1. `backend`：带 PostgreSQL 服务容器 → `cargo build` → `cargo test` → 冒烟脚本（覆盖认证、RBAC、用户/角色 CRUD、密码重置、审计日志、CSRF、自锁保护等 40+ 断言）
   2. `frontend`：安装 trunk → `trunk build --release` 并上传 `frontend/dist`
-  3. `docker`：校验 `docker-compose.yml` 并构建镜像；`main` 分支推送时自动发布 `ghcr.io/<owner>/muvisle:latest` 与 `:<sha>` 到 GHCR（供 `scripts/docker-up.sh` 直接拉取；PR 只构建校验不推送）
+  3. `docker`：校验 `docker-compose.yml` 并构建镜像；`main` 分支推送时自动发布 `ghcr.io/<owner>/kuki:latest` 与 `:<sha>` 到 GHCR（供 `scripts/docker-up.sh` 直接拉取；PR 只构建校验不推送）
 
-每次成功构建后可在 Actions 的 Artifacts 中下载 `muvisle-frontend-dist`（含 `index.html`、`*.wasm`、`*.js`、`styles-*.css`）以及后端 / 前端 `Cargo.lock` 供排查或自定义镜像构建；常规部署请直接使用预构建 Docker 镜像。
+每次成功构建后可在 Actions 的 Artifacts 中下载 `kuki-frontend-dist`（含 `index.html`、`*.wasm`、`*.js`、`styles-*.css`）以及后端 / 前端 `Cargo.lock` 供排查或自定义镜像构建；常规部署请直接使用预构建 Docker 镜像。
 
 ## 安全说明与后续可改进项
 
@@ -345,7 +345,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 ## 数据库管理（PostgreSQL，仅 `db:manage` 管理员）
 
 - **入口**：管理员侧边栏「数据库管理」页（`DbAdminPage`；迁移 `0011_db_admin.sql` 新增权限 `db:manage`，默认仅授予 `admin`；后端实现在 `backend/src/db_admin.rs` 与 `backend/src/routes/db.rs`）。
-- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL）；面板连接池设置了 `application_name=muvisle`，能识别并**保护面板自身连接池中的会话**（当前会话与同应用会话都拒绝终止，返回 400），可终止其他外部客户端的会话（`pg_terminate_backend`，前端二次确认）。
+- **概览与会话**：PostgreSQL 版本、当前库名、数据库占用（`pg_database_size`）、启动时间、活跃 / 最大连接数、用户表数量、当前会话 PID；一键 `ANALYZE` 全库；会话列表来自 `pg_stat_activity`（PID / 用户 / 客户端 / 应用 / 状态 / 开始时间 / 当前 SQL）；面板连接池设置了 `application_name=kuki`，能识别并**保护面板自身连接池中的会话**（当前会话与同应用会话都拒绝终止，返回 400），可终止其他外部客户端的会话（`pg_terminate_backend`，前端二次确认）。
 - **数据表**：表列表（schema、表名、行数估算、占用空间）→ 点「浏览数据」或「查看结构」展开：
   - 「结构」页签：字段（列名 / 数据类型 / 是否可空 / 默认值 / 主键）与索引定义；
   - 「数据」页签：分页（每页 30 / 50 / 100 行，后端上限 100）、按任意列升 / 降序排序（排序列必须存在于系统表）、任意列模糊搜索（`列::text ILIKE '%关键词%'`）、显示真实 `count(*)` 与总页数；
@@ -358,15 +358,15 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 ### 备份与恢复（面板 + 命令行）
 
 - **面板**：管理员「数据库管理 → 备份与恢复」页签：
-  - 「下载完整备份（JSON）」：`GET /api/db/backup`，导出所有用户表（按外键依赖排序，含列名与全部行）为一个 JSON 文件（`format: "muvisle-backup"`、`version: 1`、`created_at`、`database`、`tables[]`）；文件包含密码哈希、网盘 CK 密文等敏感数据，请妥善保管。
+  - 「下载完整备份（JSON）」：`GET /api/db/backup`，导出所有用户表（按外键依赖排序，含列名与全部行）为一个 JSON 文件（`format: "kuki-backup"`、`version: 1`、`created_at`、`database`、`tables[]`）；文件包含密码哈希、网盘 CK 密文等敏感数据，请妥善保管。
   - 「上传并恢复」：选择 `.json` 备份或 `.sql` 文件 → 勾选确认 → `POST /api/db/restore`（`{ "content": "...", "format": "auto|json|sql" }`，单次上限 64 MB）。JSON 备份为**覆盖式恢复**：单个事务内按「子表→父表」`DELETE`、再按「父表→子表」用 `jsonb_populate_recordset` 整表回灌（只保留目标库当前存在的列，目标库缺失的表跳过），提交后逐表把自增序列 `setval` 到 `MAX(列)+1`，避免恢复后主键冲突；任一步失败整体回滚。SQL 文件用简单查询协议一次执行多条语句（`pg_dump --clean --if-exists --no-owner --no-privileges --inserts` 导出可用；默认的 `COPY ... FROM stdin` 文本格式不可直接执行，会返回带提示的 400）。
 - **命令行**（与面板相同的备份格式，直连 `DATABASE_URL` 或自动探测的本机 PostgreSQL）：
-  - `docker compose exec app muvisle backup /app/data/backup.json`
-  - `docker compose exec app muvisle restore /app/data/backup.json`（也接受 `.sql` 文件；恢复前会自动执行数据库迁移，空库也能恢复）
-  - `docker compose exec app muvisle help` 查看全部子命令。
+  - `docker compose exec app kuki backup /app/data/backup.json`
+  - `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql` 文件；恢复前会自动执行数据库迁移，空库也能恢复）
+  - `docker compose exec app kuki help` 查看全部子命令。
 - **自动对接本机已有 PostgreSQL**：
-  - 后端：`DATABASE_URL` 留空时按 libpq 约定读取 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、用户 `postgres`、库 `muvisle`）；若目标库不存在（SQLSTATE `3D000`），会自动连接维护库 `postgres` / `template1` 执行 `CREATE DATABASE "muvisle"` 后重试，**无需手动建库**；启动日志会打印脱敏后的连接目标。
-  - Docker Compose：`scripts/docker-up.sh` / `.ps1` 会探测 `127.0.0.1:5432` 是否可连（或读取 `.env` 的 `HOST_PG_URL` / `USE_HOST_PG`）：检测到已有 PostgreSQL 就自动加载 `docker-compose.hostdb.yml`（面板通过 `host.docker.internal` 连宿主机库、不再启动 `db` 容器、缺库自动创建）；未检测到则使用内置 postgres 容器。宿主机 PostgreSQL 需允许 Docker 网桥连接（`listen_addresses` 与 `pg_hba.conf`）；用户名/密码不同时在 `.env` 设置 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/muvisle`，`USE_HOST_PG=0` 可强制使用内置容器。
+  - 后端：`DATABASE_URL` 留空时按 libpq 约定读取 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`（默认 `127.0.0.1:5432`、用户 `postgres`、库 `kuki`）；若目标库不存在（SQLSTATE `3D000`），会自动连接维护库 `postgres` / `template1` 执行 `CREATE DATABASE "kuki"` 后重试，**无需手动建库**；启动日志会打印脱敏后的连接目标。
+  - Docker Compose：`scripts/docker-up.sh` / `.ps1` 会探测 `127.0.0.1:5432` 是否可连（或读取 `.env` 的 `HOST_PG_URL` / `USE_HOST_PG`）：检测到已有 PostgreSQL 就自动加载 `docker-compose.hostdb.yml`（面板通过 `host.docker.internal` 连宿主机库、不再启动 `db` 容器、缺库自动创建）；未检测到则使用内置 postgres 容器。宿主机 PostgreSQL 需允许 Docker 网桥连接（`listen_addresses` 与 `pg_hba.conf`）；用户名/密码不同时在 `.env` 设置 `HOST_PG_URL=postgres://用户:密码@host.docker.internal:5432/kuki`，`USE_HOST_PG=0` 可强制使用内置容器。
   - 迁移数据到新机器：旧机「下载完整备份」或 `backup` 命令 → 新机启动面板（自动建库 + 迁移）→ 面板「上传并恢复」或 `restore` 命令 → 完成（用户、角色、资源、网盘 CK 密文、STRM 任务、支付订单等全部数据都会恢复）。
 - **审计**：`db.backup`（导出整库）、`db.restore`（恢复成功，含格式与表/行数）、`db.restore_failed`（恢复失败原因）都会写入审计日志；注意恢复 JSON 备份会把 `audit_logs` 表也一起带回备份时刻的状态。
 
@@ -374,7 +374,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 - **安全边界（重点）**：
   - 自动探测与自动对接**只读取连接信息**，不会停止/重建宿主机上的 PostgreSQL 服务或 Docker 容器，也不会修改或删除服务器上任何已有数据库；
-  - 只有目标库（默认 `muvisle`，可用 `HOST_PG_DATABASE` / 连接串 / 面板自定义）不存在时，才会连接维护库 `postgres` / `template1` 执行一次 `CREATE DATABASE "目标库"`；`postgres` / `template0` / `template1` 等保留库名被显式拒绝（`can_auto_create_database`），不会尝试创建或写入系统库；
+  - 只有目标库（默认 `kuki`，可用 `HOST_PG_DATABASE` / 连接串 / 面板自定义）不存在时，才会连接维护库 `postgres` / `template1` 执行一次 `CREATE DATABASE "目标库"`；`postgres` / `template0` / `template1` 等保留库名被显式拒绝（`can_auto_create_database`），不会尝试创建或写入系统库；
   - 面板数据库管理的「测试连接」是纯只读探测（`SELECT current_setting(...)`），目标库缺失时也不会创建它（冒烟测试会验证探测后 `pg_database` 中仍不存在该库）；
   - 面板连接到的数据库里只运行面板自己的迁移与业务表；不会对其它库或其它 schema 的表做任何操作。
 - **宿主机是 Docker 版 psql / postgres 容器时**：只要该容器把 5432 映射到宿主机（`docker run -p 5432:5432 postgres` 或 Compose 端口映射），一键脚本会探测到 `127.0.0.1:5432`（并列出检测到的 PostgreSQL 容器供确认），面板容器通过 `host.docker.internal:5432`（Linux 用 `extra_hosts: host-gateway`）对接该数据库；不会操作/重启该容器。若该容器未映射端口，请把 `HOST_PG_HOST` 设为可访问的地址（或让两个 Compose 项目共享网络后填容器名）并使用其真实用户名/密码/库名。
@@ -382,7 +382,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
   - 分项：`HOST_PG_HOST`、`HOST_PG_PORT`、`HOST_PG_USER`、`HOST_PG_PASSWORD`、`HOST_PG_DATABASE`（任一非空即启用宿主机/外部库模式；`docker-compose.hostdb.yml` 会把这些转成后端识别的 `PG*` 与空 `DATABASE_URL`）；
   - 完整连接串：`HOST_PG_URL=postgres://用户:密码@主机:端口/库名`（优先于分项）；
   - 开关：`USE_HOST_PG=0` 强制内置 postgres 容器；`USE_HOST_PG=1` 强制对接宿主机/外部库；`auto`（默认）探测 `127.0.0.1:5432`；`IGNORE_SAVED_DB=1` 忽略面板保存的自定义连接。
-- **面板「数据库管理 → 连接设置」**：显示当前连接来源（`saved` 面板保存 > `env` `DATABASE_URL` > `pg_env` `PG*` > `default` 默认本机）、目标主机/库/用户、配置文件路径、是否允许自动建库；提供主机 / 端口 / 数据库 / 用户名 / 密码表单与「测试连接」「保存自定义连接（重启后生效）」「清除自定义连接」。保存只写 `{DATA_DIR}/db_connection.json`（Unix 权限 0600；密码只落盘、不回显，接口仅返回 `has_password`），**不会热切换正在使用的连接**，重启面板后生效；重启后若配置不可用，删除该文件或设置 `IGNORE_SAVED_DB=1` 即可恢复。命令行 `muvisle backup/restore` 也遵循相同的连接来源顺序。
+- **面板「数据库管理 → 连接设置」**：显示当前连接来源（`saved` 面板保存 > `env` `DATABASE_URL` > `pg_env` `PG*` > `default` 默认本机）、目标主机/库/用户、配置文件路径、是否允许自动建库；提供主机 / 端口 / 数据库 / 用户名 / 密码表单与「测试连接」「保存自定义连接（重启后生效）」「清除自定义连接」。保存只写 `{DATA_DIR}/db_connection.json`（Unix 权限 0600；密码只落盘、不回显，接口仅返回 `has_password`），**不会热切换正在使用的连接**，重启面板后生效；重启后若配置不可用，删除该文件或设置 `IGNORE_SAVED_DB=1` 即可恢复。命令行 `kuki backup/restore` 也遵循相同的连接来源顺序。
 - **相关接口**：`GET /api/db/connection`、`POST /api/db/connection/test`、`POST /api/db/connection/save`、`POST /api/db/connection/clear`（均需 `db:manage`；测试与保存/清除都会写审计日志）。
 
 ## 播放器对接（Emby / Infuse / SenPlayer / Hills / 通用）
