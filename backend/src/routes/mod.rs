@@ -17,7 +17,7 @@ pub mod archive;
 
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
-    http::{HeaderValue, Method},
+    http::{HeaderValue, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -166,6 +166,12 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/archive/jobs/{id}/preview", post(archive::preview_job))
         .route("/archive/jobs/{id}/run", post(archive::run_job))
+        .fallback(api_not_found)
+}
+
+/// 未注册的 `/api/*` 路径统一返回 JSON 404，不能被前端 SPA fallback 吞掉（否则旧高风险接口看似仍存在）。
+async fn api_not_found() -> impl IntoResponse {
+    (StatusCode::NOT_FOUND, Json(json!({ "error": "接口不存在" })))
 }
 
 async fn health() -> Json<serde_json::Value> {
