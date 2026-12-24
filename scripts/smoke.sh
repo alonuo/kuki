@@ -952,13 +952,15 @@ code="${outp%% *}"
 ra="${outp#* }"
 expect_eq "$code" "503" "pending share cooldown returns 503 without hitting cloud api"
 if [ -n "$ra" ] && [ "$ra" -ge 1 ] 2>/dev/null; then echo "OK: pending retry-after header=$ra"; else echo "FAIL: missing/invalid Retry-After header on pending share ($ra)"; exit 1; fi
-jq --argjson sid "$STRM_OTHER_ID" '(.tables[] | select(.name=="strm_files") | .rows[] | select(.id == $sid)) |= (.share_next_retry_at = "2000-01-01T00:00:00Z")' "$STRM_STATE_BAK.pending" > "$STRM_STATE_BAK.expired"
+api "$ADMIN_JAR" GET /api/db/backup > "$STRM_STATE_BAK"
+jq --argjson sid "$STRM_OTHER_ID" '(.tables[] | select(.name=="strm_files") | .rows[] | select(.id == $sid)) |= (.share_next_retry_at = "2000-01-01T00:00:00Z")' "$STRM_STATE_BAK" > "$STRM_STATE_BAK.expired"
 dbp2=$(post_json "$ADMIN_JAR" POST /api/db/restore "$(jq -n --rawfile b "$STRM_STATE_BAK.expired" '{content:$b,format:"json",confirm:true}')")
 expect_eq "$(echo "$dbp2" | jq -r .ok)" "true" "smoke clears pending cooldown via backup restore"
 loc4=$(curl -s -o /dev/null -w '%{redirect_url}' -A 'Infuse/7.6' "$BASE/api/play/u/$NEW_KEY/strm/$STRM_OTHER_ID")
 echo "$loc4" | grep -q "mock.cdn.local" && echo "OK: strm play recovers after pending cooldown" || { echo "FAIL: unexpected redirect '$loc4'"; exit 1; }
 
 # 分享创建失败路径（管理员未绑定 115 CK）：失败状态/退避冷却必须真正写入数据库，不能每次播放都重打网盘接口
+api "$ADMIN_JAR" GET /api/db/backup > "$STRM_STATE_BAK"
 jq --argjson sid "$STRM_THIRD_ID" '(.tables[] | select(.name=="strm_files") | .rows[] | select(.id == $sid)) |= (.share_state = "none" | .share_url = "" | .access_code = "" | .share_error = "" | .share_attempts = 0 | .share_next_retry_at = null)' "$STRM_STATE_BAK" > "$STRM_STATE_BAK.reset"
 dbr=$(post_json "$ADMIN_JAR" POST /api/db/restore "$(jq -n --rawfile b "$STRM_STATE_BAK.reset" '{content:$b,format:"json",confirm:true}')")
 expect_eq "$(echo "$dbr" | jq -r .ok)" "true" "smoke resets third strm share state via backup restore"
