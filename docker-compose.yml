@@ -1,101 +1,47 @@
-# 曲奇 Docker Compose 部署（PostgreSQL + 面板应用）
-#
-# 最简 3 步（无需提前准备 .env，也不需要本地装 Rust）：
-#   1) bash scripts/docker-up.sh        # Windows PowerShell: .\scripts\docker-up.ps1
-#   2) docker compose logs app | grep 随机密码   # 首次启动会打印初始管理员 admin 的随机密码
-#   3) 打开 http://localhost:3000
-# 一键脚本会自动生成 .env，并优先拉取 GHCR 预构建镜像（ghcr.io/alonuo/kuki:latest），
-# 拉取失败（网络受限 / 包尚未公开 / ARM 架构）才回退本地构建：docker compose up -d --build。
-# 也可直接 docker compose up -d（默认拉取预构建镜像）；本地源码构建：docker compose up -d --build。
-# 需要自定义（域名 / 第三方 key / 数据库密码）时：编辑 .env 后 docker compose up -d 生效。
-#
-# 说明：
-# - 面板应用在容器内固定监听 3000，映射到宿主机 ${APP_PORT:-3000}
-# - 数据库使用内部网络 db:5432，数据保存在命名卷 pgdata；升级镜像不会丢数据
-# - 本地 STRM 媒体库保存在命名卷 strm_library（容器内 /app/strm_library）；
-#   若要让 Emby / Jellyfin / Kodi 直接扫描宿主机目录，可把 app.volumes 里的
-#   strm_library:/app/strm_library 换成 ./strm_library:/app/strm_library
-# - 零 key 也能先部署：CK_ENCRYPTION_KEY 留空时会自动生成并持久化到 appdata 卷（/app/data/ck_encryption_key）；
-#   ADMIN_PASSWORD 留空时首次启动会生成随机管理员密码（用户名 admin），用 docker compose logs app 查看；
-#   其它 key（TMDB / SMTP / ALIPAY / EPAY 等）都可部署后再填到 .env，然后 docker compose up -d 生效
-# - APP_ENV=production 时同样禁止 CLOUD_DRIVER_MOCK / PAY_MOCK
-
+# 曲奇（Kuki）· Docker Compose 一键部署
+# 启动：docker compose up -d     查看初始密码：docker compose logs app | grep 随机密码
+# 自定义端口 / 域名 / 第三方 key：编辑 .env 后重新 up -d
 name: kuki
 
 services:
   db:
     image: postgres:16-alpine
+    container_name: kuki-db
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-kuki}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kuki_change_me}
       POSTGRES_DB: ${POSTGRES_DB:-kuki}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - ./pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kuki} -d ${POSTGRES_DB:-kuki}"]
       interval: 5s
       timeout: 5s
       retries: 20
 
   app:
-    # 默认使用 CI 自动发布的预构建镜像（新手无需本地编译 Rust）；拉取失败或想改源码时用 --build 本地构建
     image: ${KUKI_IMAGE:-ghcr.io/alonuo/kuki:latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: .
+    container_name: kuki
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     ports:
       - "${APP_PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
     environment:
-      DATABASE_URL: "postgres://${POSTGRES_USER:-kuki}:${POSTGRES_PASSWORD:-kuki_change_me}@db:5432/${POSTGRES_DB:-kuki}"
+      TZ: ${TZ:-Asia/Shanghai}
+      DATABASE_URL: postgres://${POSTGRES_USER:-kuki}:${POSTGRES_PASSWORD:-kuki_change_me}@db:5432/${POSTGRES_DB:-kuki}
       PORT: "3000"
-      APP_ENV: ${APP_ENV:-production}
       FRONTEND_DIST: /app/dist
-      STRM_ROOT_DIR: /app/strm_library
       DATA_DIR: /app/data
-      # 1 = 忽略面板「连接设置」保存的自定义连接配置（DATA_DIR/db_connection.json），回到环境变量 / 内置库
-      IGNORE_SAVED_DB: ${IGNORE_SAVED_DB:-0}
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      CK_ENCRYPTION_KEY: ${CK_ENCRYPTION_KEY:-}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      EXPOSE_RESET_TOKEN: ${EXPOSE_RESET_TOKEN:-false}
-      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
-      TMDB_API_KEY: ${TMDB_API_KEY:-}
-      CLOUD_DRIVER_MOCK: ${CLOUD_DRIVER_MOCK:-false}
-      PAY_MOCK: ${PAY_MOCK:-false}
-      LOGIN_RATE_LIMIT_MAX: ${LOGIN_RATE_LIMIT_MAX:-5}
-      LOGIN_RATE_LIMIT_WINDOW_SECS: ${LOGIN_RATE_LIMIT_WINDOW_SECS:-600}
-      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-465}
-      SMTP_TLS: ${SMTP_TLS:-}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-}
-      ALIPAY_APP_ID: ${ALIPAY_APP_ID:-}
-      ALIPAY_APP_PRIVATE_KEY: ${ALIPAY_APP_PRIVATE_KEY:-}
-      ALIPAY_PUBLIC_KEY: ${ALIPAY_PUBLIC_KEY:-}
-      ALIPAY_GATEWAY: ${ALIPAY_GATEWAY:-}
-      EPAY_GATEWAY: ${EPAY_GATEWAY:-}
-      EPAY_PID: ${EPAY_PID:-}
-      EPAY_KEY: ${EPAY_KEY:-}
-      PAY_NOTIFY_BASE_URL: ${PAY_NOTIFY_BASE_URL:-}
+      STRM_ROOT_DIR: /app/strm_library
     volumes:
-      # 宿主机目录 → 容器内 STRM 媒体库（.strm / TMDB .nfo / poster.jpg 都写在这里）：
-      #   STRM_HOST_DIR 留空使用命名卷 strm_library；设为 /宿主机媒体库路径 或 ./strm_library 时改为绑定挂载
-      - "${STRM_HOST_DIR:-strm_library}:/app/strm_library"
-      # 应用数据目录（自动生成的 CK 加密密钥等）：DATA_HOST_DIR 留空使用命名卷 appdata
-      - "${DATA_HOST_DIR:-appdata}:/app/data"
-      # 如要让 Emby / Jellyfin 扫描该目录，在上面的 STRM_HOST_DIR 填宿主机目录即可，
-      # 再把同一个宿主机目录挂载给媒体服务器（只读即可）。
-
-volumes:
-  pgdata:
-  strm_library:
-  appdata:
+      - ./data:/app/data
+      - ./strm:/app/strm_library
+      # 所有 .strm / TMDB .nfo / poster.jpg 都在 ./strm（Emby 挂载同一目录即可）
+      # Linux 首次启动如遇权限拒绝：sudo chown -R 10001:10001 ./data ./strm

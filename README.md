@@ -53,7 +53,7 @@ kuki/
 - **仓库 / 镜像**：`alonuo/kuki`；镜像 `ghcr.io/alonuo/kuki:latest`（旧 `user-panel` / `yunmu` / `muvisle` 镜像不再更新；首次发布后请到 GitHub Packages 把 `kuki` 包设为 Public）。
 - **二进制 / 包名**：后端可执行文件 `kuki`（原 `user-panel-backend` / `yunmu` / `muvisle`），前端包 `kuki-frontend`；CI 产物 `kuki-frontend-dist`、`kuki-backend-lock`、`kuki-frontend-lock`。
 - **环境变量 / 协议**：`KUKI_IMAGE`、`KUKI_SKIP_PULL`；CSRF 自定义头值 `x-requested-with: kuki`；会话 Cookie `kuki_session`（旧 `ms_session` / `ym_session` 升级后需重新登录）；内部客户端 IP 头 `x-kuki-client-ip`。
-- **默认数据库**：`kuki`（Compose 默认账号/密码示例 `kuki` / `kuki_change_me`）；Docker Compose 项目名固定为 `kuki`（默认卷名 `kuki_pgdata` / `kuki_appdata` / `kuki_strm_library`）。
+- **默认数据库**：`kuki`（Compose 默认账号/密码示例 `kuki` / `kuki_change_me`）；Docker Compose 项目名固定为 `kuki`，默认使用仓库当前目录下的 `./pgdata` / `./data` / `./strm` 三个挂载目录。
 - **备份格式**：新导出为 `kuki-backup`；**旧 `muvisle-backup`、`yunmu-backup` 与 `user-panel-backup` 的 JSON 备份仍可直接恢复**。
 - **密文兼容**：新密文使用 `kuki-ck-key-v1:` 前缀；解密仍兼容旧 `muvisle-ck-key-v1:`、`yunmu-ck-key-v1:` 与 `user-panel-ck-key-v1:` 前缀（只要 `CK_ENCRYPTION_KEY` 未更换，已保存的网盘 CK / Emby API Key 无需重新绑定）。
 - **播放签名链接**：签名前缀换为 `kuki-play-link-v1|`（旧 `muvisle-` / `yunmu-` / `user-panel-` 前缀链接会失效，重新生成即可）。
@@ -77,7 +77,7 @@ kuki/
 
 ### 手动 Docker Compose（与一键脚本等价）
 
-仓库根目录自带 `docker-compose.yml`（Compose 项目名 `kuki`，只有 `app` 面板 + `db` PostgreSQL 16 两个服务；数据库与 STRM 媒体库用命名卷持久化）：
+仓库根目录自带 `docker-compose.yml`（Compose 项目名 `kuki`，只有 `app` 面板 + `db` PostgreSQL 16 两个服务；默认挂载当前目录 `./pgdata`、`./data`、`./strm` 三个宿主机目录）：
 
 ```bash
 docker compose up -d               # 默认拉取预构建镜像（ghcr.io/alonuo/kuki:latest），无需编译
@@ -100,12 +100,12 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **`.env` 同时被 Compose 用于变量替换**：`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`、`APP_PORT`、以及面板的全部环境变量（`ADMIN_*`、`CK_ENCRYPTION_KEY`、`TMDB_API_KEY`、`ALIPAY_*`、`EPAY_*` 等）；`DATABASE_URL` 由 Compose 固定拼成 `postgres://…@db:5432/…`，无需手改。
 - **镜像**：首次发布后请到 GitHub 仓库的 Packages 页面把 `kuki` 包设为 Public（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）；覆盖镜像地址用 `KUKI_IMAGE=...`；不拉镜像直接本地构建用 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh`；预构建镜像目前只发布 `linux/amd64`，ARM 服务器请用 `KUKI_SKIP_PULL=1` 本地构建。
 - **`APP_ENV=production`**（未设置时的默认值；`.env.example` 也已改为 `production`，安全默认）时禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`（会启动失败），并默认开启 `COOKIE_SECURE`；正式 HTTPS 部署请把 `APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。`CK_ENCRYPTION_KEY` 留空也可用（自动生成密钥文件，见下方「先部署、后填 key」）。
-- **STRM 媒体库与 TMDB 刮削落盘**：容器内固定 `/app/strm_library`（`STRM_ROOT_DIR`）；默认使用命名卷 `kuki_strm_library`。在 `.env` 或 `docker-compose.yml` 设置 `STRM_HOST_DIR=/宿主机路径`（或 `./strm_library`）即可改为绑定挂载；Emby / Jellyfin 只需挂载同一个宿主机目录（只读即可）扫描。`.strm`、`movie.nfo` / `tvshow.nfo`、`poster.jpg` 以及按标题/年份生成的目录名都保存在该目录下；**TMDB 刮削到的标题 / 年份 / tmdbid / 简介不会写入数据库**，`strm_files` 仅保留同步索引、直链与分享/收据关联，观看记录与 IP 保存在数据库 `play_records`。宿主机目录需对容器 uid 10001 可写：`sudo chown -R 10001:10001 /你的/strm目录`。
-- **数据持久化与升级**：数据库在命名卷 `kuki_pgdata`；应用数据默认在命名卷 `kuki_appdata`（可用 `DATA_HOST_DIR=/宿主机/data` 改为绑定挂载，务必妥善备份其中的 `ck_encryption_key`），`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `docker compose up -d --build` 本地重建），启动时会自动执行新数据库迁移。只有加 `-v` 的 `docker compose down -v` 才会清空数据。
+- **STRM 媒体库与 TMDB 刮削落盘**：Compose 将宿主机 `./strm` 挂载到容器 `/app/strm_library`；`.strm`、`movie.nfo` / `tvshow.nfo`、`poster.jpg` 以及按标题/年份生成的目录名都在 `./strm` 下；Emby / Jellyfin 只需挂载同一个 `./strm` 目录（只读即可）扫描。**TMDB 刮削到的标题 / 年份 / tmdbid / 简介不会写入数据库**，`strm_files` 仅保留同步索引、直链与分享/收据关联，观看记录与 IP 保存在数据库 `play_records`。Linux 首次启动如遇权限拒绝：`sudo chown -R 10001:10001 ./data ./strm`。
+- **数据持久化与升级**：数据库在 `./pgdata`，应用数据在 `./data`（含 `ck_encryption_key`，请妥善备份）；`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `docker compose up -d --build` 本地重建），启动时会自动执行新数据库迁移。只有手动删除 `./pgdata` / `./data` 才会清空对应数据。
 - **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行在容器内执行：`docker compose exec app kuki backup /app/data/backup.json` 与 `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql`）。
 - **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS。审计与登录限流默认按 TCP 对端地址识别客户端；若面板前有可信反向代理，请在 `.env` 设置 `TRUST_PROXY_HEADERS=true`（并确保代理覆盖客户端传来的 `X-Forwarded-For`）。
 - **先部署、后填 key（零 key 也能启动）**：`.env` 里 `CK_ENCRYPTION_KEY`、`ADMIN_PASSWORD`、`TMDB_API_KEY`、`SMTP_*`、`ALIPAY_*`、`EPAY_*` 全部可以先留空，直接 `docker compose up -d`：
-  - `CK_ENCRYPTION_KEY` 留空时自动生成并持久化在 `kuki_appdata` 卷（`/app/data/ck_encryption_key`，重启不变，**请备份该卷**；更换密钥会导致已保存的网盘 CK 无法解密）；
+  - `CK_ENCRYPTION_KEY` 留空时自动生成并持久化在 `./data`（容器内 `/app/data/ck_encryption_key`，重启不变，**请备份该目录**；更换密钥会导致已保存的网盘 CK 无法解密）；
   - 管理员默认用户名 `admin`；`ADMIN_PASSWORD` 留空时首次启动生成随机密码并只在启动日志打印一次：`docker compose logs app | grep 随机密码`（登录后到「个人中心」修改）；
   - 其余第三方 key 部署后再按需填进 `.env`，执行 `docker compose up -d` 重建容器即可生效（无需重新 build；`PAY_MOCK` / `CLOUD_DRIVER_MOCK` 仅 `APP_ENV=development` 可用）。
 
@@ -126,13 +126,11 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 | `EXPOSE_RESET_TOKEN` | 开发模式 `true` | 忘记密码接口是否在响应中返回 `reset_token`（仅限开发调试；生产务必关闭） |
 | `COOKIE_SECURE` | 生产模式 `true` | 会话 Cookie 是否带 `Secure`（HTTPS 部署时开启） |
 | `CK_ENCRYPTION_KEY` | 空（自动生成密钥文件） | 加密网盘 CK 的密钥材料（经 SHA-256 派生 AES-256 密钥）。留空时首次启动自动生成 32 字节随机密钥并写入 `DATA_DIR/ck_encryption_key`（权限 0600，重启复用）；也可直接填写任意高强度随机字符串自行管理。一旦加密过 CK 不要更换密钥 |
-| `DATA_DIR` | `./data` | 本地运行数据目录（自动生成的 CK 加密密钥等；Docker Compose 下固定 `/app/data`，默认挂载 `appdata` 卷，可用 `DATA_HOST_DIR` 改为宿主机绑定挂载） |
-| `DATA_HOST_DIR` | 命名卷 `appdata` | 仅 Docker Compose：宿主机数据目录（如 `/volume1/docker/kuki/data`）；留空使用命名卷，请确保 uid 10001 可写 |
-| `STRM_HOST_DIR` | 命名卷 `strm_library` | 仅 Docker Compose：宿主机 STRM 媒体库目录（如 `/volume1/media/strm` 或 `./strm_library`）；`.strm` / `.nfo` / `poster.jpg` 都写入这里，留空使用命名卷 |
+| `DATA_DIR` | `./data` | 本地运行数据目录（自动生成的 CK 加密密钥等；Docker Compose 下固定 `/app/data` 并挂载 `./data`） |
 | `CK_ENCRYPTION_KEY_FILE` | 空 | 可选：自定义 CK 加密密钥文件路径（默认 `DATA_DIR/ck_encryption_key`） |
 | `TMDB_API_KEY` | 空 | TMDB API Key（v3 key 或 v4 Read Access Token）；配置后管理员才能使用 TMDB 刮削 |
 | `CLOUD_DRIVER_MOCK` | `false` | 仅开发/测试：网盘挂载浏览返回内置演示目录树；`APP_ENV=production` 时启用会启动失败 |
-| `STRM_ROOT_DIR` | `./strm_library` | 本地 STRM 媒体库根目录（Docker Compose 固定 `/app/strm_library`）；每个同步任务在自己的子目录下生成 `.strm` / `.nfo` / `poster.jpg`，TMDB 刮削元数据只落盘不入库；用户播放记录与 IP 写入数据库 `play_records` |
+| `STRM_ROOT_DIR` | `./strm_library` | 本地 STRM 媒体库根目录（Docker Compose 下固定 `/app/strm_library` 并挂载 `./strm`）；每个同步任务在自己的子目录下生成 `.strm` / `.nfo` / `poster.jpg`，TMDB 刮削元数据只落盘不入库；用户播放记录与 IP 写入数据库 `play_records` |
 | `LOGIN_RATE_LIMIT_MAX` | `5` | 同一 IP 在窗口内允许的失败登录次数上限（1-100），超过返回 429 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECS` | `600` | 登录限流统计窗口（秒，10-86400） |
 | `TRUST_PROXY_HEADERS` | 开发/测试 `true`，生产 `false` | 是否采信 `X-Forwarded-For` 第一段作为客户端 IP（审计/限流）；默认使用 TCP 对端地址。仅当面板位于可信反向代理之后才在生产开启 |
@@ -282,7 +280,7 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 - **以新为准、删除旧 strm**：每次同步先写入最新的 `.strm`（内容为该视频的直链 URL），再按 `strm_files` 清单并扫描本地目录兜底，删除所有不在本次扫描结果中的旧 `.strm` 与空目录。同一任务并发触发会被拒绝（409）。若某文件本次直链换取临时失败但此前成功过，则沿用旧 `.strm`，避免抖动误删。
 - **只碰本地**：任务的所有操作只影响 `STRM_ROOT_DIR` 下的本地文件，**绝不会删除网盘中的任何文件**（删除任务返回 `remote_untouched: true` 并清理该任务生成的本地 `.strm`）。
 - **权限与页面**：权限码 `strm:manage`（仅 `admin` 默认拥有）；前端侧边栏「STRM 同步」页可新建 / 编辑 / 删除 / 立即运行任务，并显示上次运行状态与已生成文件数。
-- **目录与容器**：`STRM_ROOT_DIR` 默认 `./strm_library`；Docker 部署建议 `-v /宿主机媒体库路径:/app/strm_library`。
+- **目录与容器**：`STRM_ROOT_DIR` 默认 `./strm_library`；Docker Compose 下即为宿主机 `./strm` 目录。
 - **刮削规则（`strm_scrape_rules`）**：管理员在「STRM 同步 → 刮削规则」按文件名（不区分大小写）配置规则：匹配方式 `contains`（包含）/ `prefix`（前缀）/ `suffix`（后缀）/ `equals`（完全相等）；优先级 0-10000（数字越小越先匹配，同一文件可叠加多条）；作用范围可选「全部任务（全局）」或绑定某个同步任务。动作：
   - `ignore`：跳过该文件不生成 `.strm`（运行摘要 `skipped` 计数）；
   - `rename`：用规则的标题 / 年份 / 季 / 集覆盖文件名解析结果（同时作为 TMDB 搜索词；规则提供了标题/年份时优先于 TMDB 返回结果）；
