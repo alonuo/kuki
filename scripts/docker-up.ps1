@@ -4,7 +4,7 @@
 # 否则使用 Compose 内置 postgres 容器。拉取镜像失败时自动回退本地构建。最后提示初始管理员密码。
 # 用法：.\scripts\docker-up.ps1
 # 环境变量 / .env：
-#   KUKI_SKIP_PULL=1   跳过拉取直接本地构建；KUKI_IMAGE 覆盖镜像地址
+#   KUKI_SKIP_PULL=1   跳过拉取直接本地构建
 #   USE_HOST_PG=0 禁用宿主机/外部库对接（始终用内置 db 容器）/ =1 强制对接 / auto（默认）自动探测 127.0.0.1:5432
 #   HOST_PG_URL 完整连接串（容器内视角）；或分项 HOST_PG_HOST / HOST_PG_PORT / HOST_PG_USER / HOST_PG_PASSWORD / HOST_PG_DATABASE
 #   IGNORE_SAVED_DB=1 忽略面板「连接设置」保存的自定义连接配置
@@ -128,8 +128,10 @@ if ($env:KUKI_SKIP_PULL -eq '1') {
 }
 
 if (-not $started) {
-    if (-not $env:KUKI_IMAGE) { $env:KUKI_IMAGE = 'kuki:local' }
-    Invoke-Compose up -d --build
+    Write-Host '开始本地构建镜像 ghcr.io/alonuo/kuki:latest（首次需要几分钟）…'
+    & docker build -t ghcr.io/alonuo/kuki:latest .
+    if ($LASTEXITCODE -ne 0) { throw 'docker build 失败' }
+    Invoke-Compose up -d --no-build
     if ($LASTEXITCODE -ne 0) { throw 'docker compose up 失败' }
 }
 

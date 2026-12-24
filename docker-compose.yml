@@ -21,8 +21,7 @@ services:
       retries: 20
 
   app:
-    image: ${KUKI_IMAGE:-ghcr.io/alonuo/kuki:latest}
-    build: .
+    image: ghcr.io/alonuo/kuki:latest
     container_name: kuki
     restart: unless-stopped
     depends_on:

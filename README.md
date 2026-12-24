@@ -52,7 +52,7 @@ kuki/
 
 - **仓库 / 镜像**：`alonuo/kuki`；镜像 `ghcr.io/alonuo/kuki:latest`（旧 `user-panel` / `yunmu` / `muvisle` 镜像不再更新；首次发布后请到 GitHub Packages 把 `kuki` 包设为 Public）。
 - **二进制 / 包名**：后端可执行文件 `kuki`（原 `user-panel-backend` / `yunmu` / `muvisle`），前端包 `kuki-frontend`；CI 产物 `kuki-frontend-dist`、`kuki-backend-lock`、`kuki-frontend-lock`。
-- **环境变量 / 协议**：`KUKI_IMAGE`、`KUKI_SKIP_PULL`；CSRF 自定义头值 `x-requested-with: kuki`；会话 Cookie `kuki_session`（旧 `ms_session` / `ym_session` 升级后需重新登录）；内部客户端 IP 头 `x-kuki-client-ip`。
+- **环境变量 / 协议**：`KUKI_SKIP_PULL`；CSRF 自定义头值 `x-requested-with: kuki`；会话 Cookie `kuki_session`（旧 `ms_session` / `ym_session` 升级后需重新登录）；内部客户端 IP 头 `x-kuki-client-ip`。
 - **默认数据库**：`kuki`（Compose 默认账号/密码示例 `kuki` / `kuki_change_me`）；Docker Compose 项目名固定为 `kuki`，默认使用仓库当前目录下的 `./pgdata` / `./data` / `./strm` 三个挂载目录。
 - **备份格式**：新导出为 `kuki-backup`；**旧 `muvisle-backup`、`yunmu-backup` 与 `user-panel-backup` 的 JSON 备份仍可直接恢复**。
 - **密文兼容**：新密文使用 `kuki-ck-key-v1:` 前缀；解密仍兼容旧 `muvisle-ck-key-v1:`、`yunmu-ck-key-v1:` 与 `user-panel-ck-key-v1:` 前缀（只要 `CK_ENCRYPTION_KEY` 未更换，已保存的网盘 CK / Emby API Key 无需重新绑定）。
@@ -73,7 +73,7 @@ kuki/
 2. 一键启动：`bash scripts/docker-up.sh`（Windows PowerShell：`.\scripts\docker-up.ps1`）
 3. 查看初始管理员密码并打开 <http://localhost:3000> 登录（用户名 `admin`）：`docker compose logs app | grep 随机密码`
 
-脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/kuki:latest`**（每次 main 分支 CI 自动构建发布，无需本地编译 Rust）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker compose up -d --build` 本地构建 → 启动 `db` 与 `app` 两个容器并打印初始密码。
+脚本做的事：没有 `.env` 就自动从 `.env.example` 生成 → **优先拉取 CI 预构建镜像 `ghcr.io/alonuo/kuki:latest`**（每次 main 分支 CI 自动构建发布，无需本地编译 Rust）→ 拉取失败（网络受限 / 包尚未设为 Public / 架构不匹配）自动回退 `docker build -t ghcr.io/alonuo/kuki:latest .` 本地构建 → 启动 `db` 与 `app` 两个容器并打印初始密码。
 
 ### 手动 Docker Compose（与一键脚本等价）
 
@@ -81,7 +81,7 @@ kuki/
 
 ```bash
 docker compose up -d               # 默认拉取预构建镜像（ghcr.io/alonuo/kuki:latest），无需编译
-# docker compose up -d --build     # 想从本地源码构建镜像（首次需要几分钟）
+# KUKI_SKIP_PULL=1 bash scripts/docker-up.sh   # 想从本地源码构建镜像（首次需要几分钟）
 docker compose logs app | grep 随机密码   # 取初始管理员（admin）随机密码；设置过 ADMIN_PASSWORD 则用该密码
 ```
 
@@ -98,10 +98,10 @@ docker compose logs app | grep 随机密码   # 取初始管理员（admin）随
 
 要点：
 - **`.env` 同时被 Compose 用于变量替换**：`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`、`APP_PORT`、以及面板的全部环境变量（`ADMIN_*`、`CK_ENCRYPTION_KEY`、`TMDB_API_KEY`、`ALIPAY_*`、`EPAY_*` 等）；`DATABASE_URL` 由 Compose 固定拼成 `postgres://…@db:5432/…`，无需手改。
-- **镜像**：首次发布后请到 GitHub 仓库的 Packages 页面把 `kuki` 包设为 Public（否则需 `docker login ghcr.io` 才能拉取；workflow 无法自动修改包可见性）；覆盖镜像地址用 `KUKI_IMAGE=...`；不拉镜像直接本地构建用 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh`；预构建镜像目前只发布 `linux/amd64`，ARM 服务器请用 `KUKI_SKIP_PULL=1` 本地构建。
+- **镜像**：`docker-compose.yml` 直接使用 `ghcr.io/alonuo/kuki:latest`；首次发布后请到 GitHub 仓库的 Packages 页面把 `kuki` 包设为 Public（否则需 `docker login ghcr.io` 才能拉取）。不拉镜像直接本地构建用 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh`；预构建镜像目前只发布 `linux/amd64`，ARM 服务器请用 `KUKI_SKIP_PULL=1` 本地构建（脚本会构建同一个镜像 tag）。
 - **`APP_ENV=production`**（未设置时的默认值；`.env.example` 也已改为 `production`，安全默认）时禁止 `CLOUD_DRIVER_MOCK` / `PAY_MOCK`（会启动失败），并默认开启 `COOKIE_SECURE`；正式 HTTPS 部署请把 `APP_BASE_URL` 与 `PAY_NOTIFY_BASE_URL` 改成公网地址。`CK_ENCRYPTION_KEY` 留空也可用（自动生成密钥文件，见下方「先部署、后填 key」）。
 - **STRM 媒体库与 TMDB 刮削落盘**：Compose 将宿主机 `./strm` 挂载到容器 `/app/strm_library`；`.strm`、`movie.nfo` / `tvshow.nfo`、`poster.jpg` 以及按标题/年份生成的目录名都在 `./strm` 下；Emby / Jellyfin 只需挂载同一个 `./strm` 目录（只读即可）扫描。**TMDB 刮削到的标题 / 年份 / tmdbid / 简介不会写入数据库**，`strm_files` 仅保留同步索引、直链与分享/收据关联，观看记录与 IP 保存在数据库 `play_records`。Linux 首次启动如遇权限拒绝：`sudo chown -R 10001:10001 ./data ./strm`。
-- **数据持久化与升级**：数据库在 `./pgdata`，应用数据在 `./data`（含 `ck_encryption_key`，请妥善备份）；`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `docker compose up -d --build` 本地重建），启动时会自动执行新数据库迁移。只有手动删除 `./pgdata` / `./data` 才会清空对应数据。
+- **数据持久化与升级**：数据库在 `./pgdata`，应用数据在 `./data`（含 `ck_encryption_key`，请妥善备份）；`docker compose down` 不会删除；升级镜像执行 `docker compose pull && docker compose up -d`（或 `KUKI_SKIP_PULL=1 bash scripts/docker-up.sh` 本地重建），启动时会自动执行新数据库迁移。只有手动删除 `./pgdata` / `./data` 才会清空对应数据。
 - **迁移 / 恢复数据**：面板「数据库管理 → 备份与恢复」可一键下载整库 JSON 备份并上传恢复；命令行在容器内执行：`docker compose exec app kuki backup /app/data/backup.json` 与 `docker compose exec app kuki restore /app/data/backup.json`（也接受 `.sql`）。
 - **反向代理**：面板只映射 `${APP_PORT:-3000}`，可在前面挂 Nginx / Caddy 做 HTTPS。审计与登录限流默认按 TCP 对端地址识别客户端；若面板前有可信反向代理，请在 `.env` 设置 `TRUST_PROXY_HEADERS=true`（并确保代理覆盖客户端传来的 `X-Forwarded-For`）。
 - **先部署、后填 key（零 key 也能启动）**：`.env` 里 `CK_ENCRYPTION_KEY`、`ADMIN_PASSWORD`、`TMDB_API_KEY`、`SMTP_*`、`ALIPAY_*`、`EPAY_*` 全部可以先留空，直接 `docker compose up -d`：

@@ -5,8 +5,7 @@
 # 否则使用 Compose 内置 postgres 容器。拉取镜像失败时自动回退本地构建。最后提示初始管理员密码。
 # 用法：bash scripts/docker-up.sh [docker compose up 的额外参数]
 # 环境变量 / .env：
-#   KUKI_SKIP_PULL=1   跳过拉取，直接本地构建（首次需几分钟）
-#   KUKI_IMAGE=...     覆盖镜像地址（默认 ghcr.io/alonuo/kuki:latest）
+#   KUKI_SKIP_PULL=1   跳过拉取，直接本地构建（首次需几分钟，构建同 tag 镜像）
 #   USE_HOST_PG=0            禁用宿主机/外部库对接（始终使用内置 db 容器）；=1 强制对接；auto（默认）自动探测 127.0.0.1:5432
 #   HOST_PG_URL=...          完整连接串（容器内视角），优先生效
 #   HOST_PG_HOST / HOST_PG_PORT / HOST_PG_USER / HOST_PG_PASSWORD / HOST_PG_DATABASE  分项连接参数
@@ -85,17 +84,21 @@ compose() {
   fi
 }
 
+build_local() {
+  docker build -t ghcr.io/alonuo/kuki:latest .
+}
+
 if [ "${KUKI_SKIP_PULL:-0}" = "1" ]; then
   echo "KUKI_SKIP_PULL=1：跳过拉取预构建镜像，直接本地构建（首次需要几分钟）…"
-  export KUKI_IMAGE="${KUKI_IMAGE:-kuki:local}"
-  compose up -d --build "$@"
+  build_local
+  compose up -d --no-build "$@"
 elif compose pull app; then
   echo "已拉取预构建镜像，直接启动（无需本地编译 Rust）…"
   compose up -d --no-build "$@"
 else
   echo "拉取预构建镜像失败（可能网络受限、GHCR 包尚未设为 Public 或架构不匹配），改为本地构建（首次需要几分钟）…"
-  export KUKI_IMAGE="${KUKI_IMAGE:-kuki:local}"
-  compose up -d --build "$@"
+  build_local
+  compose up -d --no-build "$@"
 fi
 
 echo
