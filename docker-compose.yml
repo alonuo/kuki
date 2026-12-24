@@ -1,6 +1,6 @@
 # 曲奇（Kuki）· Docker Compose 一键部署
 # 启动：docker compose up -d     查看初始密码：docker compose logs app | grep 随机密码
-# 自定义端口 / 域名 / 第三方 key：编辑 .env 后重新 up -d
+# 业务配置（TMDB / 邮件 / 支付 / 安全等）均在管理员面板「系统设置」中维护
 name: kuki
 
 services:
@@ -9,13 +9,13 @@ services:
     container_name: kuki-db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-kuki}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kuki_change_me}
-      POSTGRES_DB: ${POSTGRES_DB:-kuki}
+      POSTGRES_USER: kuki
+      POSTGRES_PASSWORD: kuki_change_me
+      POSTGRES_DB: kuki
     volumes:
       - ./pgdata:/var/lib/postgresql/data  # 数据库数据目录
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kuki} -d ${POSTGRES_DB:-kuki}"]
+      test: ["CMD-SHELL", "pg_isready -U kuki -d kuki"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -28,19 +28,15 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "${APP_PORT:-3000}:3000"  # 宿主机访问端口:容器端口
-    env_file:
-      - path: .env  # 可选配置文件（自定义端口/密码/第三方 key）
-        required: false
+      - "3000:3000"  # HTTP 访问端口
     environment:
-      TZ: ${TZ:-Asia/Shanghai}
-      DATABASE_URL: postgres://${POSTGRES_USER:-kuki}:${POSTGRES_PASSWORD:-kuki_change_me}@db:5432/${POSTGRES_DB:-kuki}
-      PORT: "3000"
-      FRONTEND_DIST: /app/dist
-      DATA_DIR: /app/data
-      STRM_ROOT_DIR: /app/strm_library
+      TZ: Asia/Shanghai  # 时区
+      DATABASE_URL: postgres://kuki:kuki_change_me@db:5432/kuki  # 数据库连接
+      PORT: "3000"  # 容器内监听端口
+      FRONTEND_DIST: /app/dist  # 前端产物路径
+      DATA_DIR: /app/data  # 应用数据
+      STRM_ROOT_DIR: /app/strm_library  # STRM / TMDB 刮削存放路径
     volumes:
       - ./data:/app/data  # 应用数据（CK 加密密钥等）
       - ./strm:/app/strm_library  # STRM/TMDB 刮削文件（.strm/.nfo/poster.jpg）
-      # 所有 .strm / TMDB .nfo / poster.jpg 都在 ./strm（Emby 挂载同一目录即可）
       # Linux 首次启动如遇权限拒绝：sudo chown -R 10001:10001 ./data ./strm

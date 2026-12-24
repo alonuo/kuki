@@ -12,6 +12,7 @@ pub mod pay;
 pub mod db;
 pub mod players;
 pub mod play_api;
+pub mod settings;
 
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
@@ -50,6 +51,10 @@ pub fn api_router() -> Router<AppState> {
             put(roles::update_role).delete(roles::delete_role),
         )
         .route("/permissions", get(roles::list_permissions))
+        .route(
+            "/settings",
+            get(settings::get_settings).put(settings::update_settings),
+        )
         .route("/audit", get(audit::list_audit))
         .route("/me/cloud", get(cloud::list_cloud_accounts))
         .route(
@@ -203,7 +208,7 @@ pub async fn client_ip_guard(
     mut req: Request,
     next: Next,
 ) -> Response {
-    let forwarded = if state.config.trust_proxy_headers {
+    let forwarded = if state.cfg().trust_proxy_headers {
         req.headers()
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())

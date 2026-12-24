@@ -14,6 +14,7 @@ mod pay;
 mod player;
 mod playback;
 mod routes;
+mod settings;
 mod strm;
 mod strm_rules;
 mod tmdb;
@@ -37,7 +38,20 @@ use crate::config::Config;
 #[derive(Clone)]
 pub struct AppState {
     pub pool: sqlx::PgPool,
-    pub config: Arc<Config>,
+    pub config: Arc<std::sync::RwLock<Config>>,
+}
+
+impl AppState {
+    pub fn cfg(&self) -> Config {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn replace_config(&self, cfg: Config) {
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = cfg;
+    }
 }
 
 #[tokio::main]
@@ -82,7 +96,7 @@ fn print_cli_help() {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::from_env()?;
+    let mut config = Config::from_env()?;
 
     if config.ck_secret == cloud::DEV_FALLBACK_SECRET {
         tracing::warn!(
@@ -103,9 +117,13 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     seed_admin(&pool, &config).await?;
 
+    // 管理员专属面板设置（数据库）覆盖 .env：首次启动或修改后即时生效
+    let stored_settings = crate::settings::load(&pool).await?;
+    crate::settings::apply(&mut config, &stored_settings);
+
     let state = AppState {
         pool,
-        config: Arc::new(config),
+        config: Arc::new(std::sync::RwLock::new(config)),
     };
 
     // 后台 STRM 定时/实时监测调度（每 20 秒检查一次任务）
@@ -122,7 +140,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
     let api = routes::api_router().layer(middleware::from_fn(routes::csrf_guard));
 
-    let dist = std::path::PathBuf::from(&state.config.frontend_dist);
+    let dist = std::path::PathBuf::from(&state.cfg().frontend_dist);
     let mut app = Router::new().nest("/api", api);
     if dist.join("index.html").exists() {
         let serve = ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html")));
@@ -144,7 +162,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
 
-    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], state.config.port));
+    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], state.cfg().port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("listening on http://{addr}");
     axum::serve(

@@ -129,7 +129,7 @@ pub async fn register(
     let me = me_payload(&state, user_id).await?;
     Ok(with_cookie(
         me,
-        auth::session_cookie(&token, state.config.cookie_secure),
+        auth::session_cookie(&token, state.cfg().cookie_secure),
     ))
 }
 
@@ -210,7 +210,7 @@ pub async fn login(
     let me = me_payload(&state, id).await?;
     Ok(with_cookie(
         me,
-        auth::session_cookie(&token, state.config.cookie_secure),
+        auth::session_cookie(&token, state.cfg().cookie_secure),
     ))
 }
 
@@ -237,7 +237,7 @@ pub async fn logout(
     }
     Ok(with_cookie(
         json!({ "ok": true }),
-        auth::clear_session_cookie(state.config.cookie_secure),
+        auth::clear_session_cookie(state.cfg().cookie_secure),
     ))
 }
 
@@ -342,13 +342,14 @@ pub async fn forgot_password(
             .execute(&state.pool)
             .await?;
 
-            if let Some(smtp) = state.config.smtp.as_ref() {
+            let cfg = state.cfg();
+            if let Some(smtp) = cfg.smtp.as_ref() {
                 match crate::mail::send_reset_email(
                     smtp,
                     &email,
                     &username,
                     &raw_token,
-                    &state.config.app_base_url,
+                    &cfg.app_base_url,
                 )
                 .await
                 {
@@ -378,7 +379,7 @@ pub async fn forgot_password(
                 );
             }
 
-            if state.config.expose_reset_token {
+            if cfg.expose_reset_token {
                 payload["reset_token"] = Value::String(raw_token);
             }
         }
@@ -464,13 +465,13 @@ async fn check_login_rate_limit(state: &AppState, ip: &str) -> Result<(), ApiErr
          AND created_at > now() - ($2::double precision * interval '1 second')",
     )
     .bind(ip)
-    .bind(state.config.login_rate_limit_window_secs as f64)
+    .bind(state.cfg().login_rate_limit_window_secs as f64)
     .fetch_one(&state.pool)
     .await?;
-    if failed >= state.config.login_rate_limit_max {
+    if failed >= state.cfg().login_rate_limit_max {
         return Err(ApiError::TooManyRequests(format!(
             "登录失败次数过多，请 {} 分钟后再试",
-            (state.config.login_rate_limit_window_secs + 59) / 60
+            (state.cfg().login_rate_limit_window_secs + 59) / 60
         )));
     }
     Ok(())
@@ -483,10 +484,10 @@ async fn check_password_reset_rate_limit(state: &AppState, ip: &str) -> Result<(
          AND created_at > now() - ($2::double precision * interval '1 second')",
     )
     .bind(ip)
-    .bind(state.config.login_rate_limit_window_secs as f64)
+    .bind(state.cfg().login_rate_limit_window_secs as f64)
     .fetch_one(&state.pool)
     .await?;
-    if count >= state.config.login_rate_limit_max {
+    if count >= state.cfg().login_rate_limit_max {
         return Err(ApiError::TooManyRequests(
             "重置密码申请过于频繁，请稍后再试".to_string(),
         ));

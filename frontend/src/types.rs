@@ -215,6 +215,32 @@ pub struct ScrapeSettingsDto {
     pub language: String,
 }
 
+/// 管理员专属面板设置（密钥只返回是否已配置）
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
+pub struct SystemSettingsDto {
+    pub app_base_url: String,
+    pub pay_notify_base_url: String,
+    pub cookie_secure: bool,
+    pub expose_reset_token: bool,
+    pub trust_proxy_headers: bool,
+    pub login_rate_limit_max: i64,
+    pub login_rate_limit_window_secs: i64,
+    pub tmdb_api_key_set: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_tls: String,
+    pub smtp_username: String,
+    pub smtp_from: String,
+    pub smtp_password_set: bool,
+    pub alipay_app_id: String,
+    pub alipay_public_key: String,
+    pub alipay_gateway: String,
+    pub alipay_private_key_set: bool,
+    pub epay_gateway: String,
+    pub epay_pid: String,
+    pub epay_key_set: bool,
+}
+
 /// 刮削规则
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ScrapeRuleDto {

@@ -486,10 +486,10 @@ async fn run_sync(
             "同步任务创建者尚未绑定 {provider} 网盘 CK，请先到「网盘账号」绑定"
         )));
     };
-    let cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    let cookie = cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
 
     let (files, scan_complete) = scan_remote(
-        state.config.cloud_driver_mock,
+        state.cfg().cloud_driver_mock,
         &provider,
         &cookie,
         &remote_root,
@@ -516,7 +516,7 @@ async fn run_sync(
         .map(|r| (r.remote_file_id.clone(), r))
         .collect();
 
-    let root = job_root(&state.config, job);
+    let root = job_root(&state.cfg(), job);
     tokio::fs::create_dir_all(&root)
         .await
         .map_err(|e| ApiError::internal(format!("创建本地 STRM 目录失败：{e}")))?;
@@ -528,8 +528,8 @@ async fn run_sync(
     let mut scraped = 0i64;
     let mut skipped = 0i64;
     let mut unchanged = 0i64;
-    let tmdb_key = state.config.tmdb_api_key.clone();
-    let mocked = state.config.cloud_driver_mock;
+    let tmdb_key = state.cfg().tmdb_api_key.clone();
+    let mocked = state.cfg().cloud_driver_mock;
     let settings = strm_rules::load_settings(&state.pool).await?;
     let rules = strm_rules::load_rules_for_job(&state.pool, job.id).await?;
 
@@ -846,10 +846,10 @@ async fn run_sync(
     // 刮削 / 同步完成后预热分享：为新出现或尚未就绪的 STRM 记录自动创建分享链接；
     // 已就绪（已有可用的分享缓存）的记录不会重复创建；新旧资源替换时旧记录已在上方删除、新记录按新资源分享。
     // mock 模式无网络请求与限速，直接同步完成（保证测试确定性）；真实驱动在后台执行，避免阻塞同步 / 实时监测链路。
-    if state.config.cloud_driver_mock {
+    if state.cfg().cloud_driver_mock {
         let (prewarmed, prewarm_failed) = crate::playback::prewarm_job_shares(
             &state.pool,
-            &state.config.ck_secret,
+            &state.cfg().ck_secret,
             true,
             job.id,
             20,
@@ -861,7 +861,7 @@ async fn run_sync(
         }
     } else {
         let pool = state.pool.clone();
-        let ck_secret = state.config.ck_secret.clone();
+        let ck_secret = state.cfg().ck_secret.clone();
         let job_id = job.id;
         let job_name = job.name.clone();
         tokio::spawn(async move {
@@ -931,7 +931,7 @@ fn remove_empty_dirs(dir: &Path) {
 
 /// 删除任务时清理其生成的本地 .strm 文件（仅清理自己记录过的文件与空目录）。
 pub async fn cleanup_job_files(state: &AppState, job: &StrmJob) -> i64 {
-    let root = job_root(&state.config, job);
+    let root = job_root(&state.cfg(), job);
     let rows: Vec<(String,)> =
         sqlx::query_as("SELECT local_rel_path FROM strm_files WHERE job_id = $1")
             .bind(job.id)

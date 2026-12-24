@@ -374,7 +374,7 @@ pub async fn fetch_media(
         )));
     };
     // 解密校验一次，确保密钥未更换且密文可用（也作为后续接入网盘转存/直链接口的凭据入口）
-    cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
 
     audit::log(
         &state.pool,
@@ -420,7 +420,7 @@ pub async fn receive_media(
             row.provider
         )));
     };
-    cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
 
     // 只写入当前用户自己的接收记录；不触碰资源本身，也不触碰管理员网盘
     sqlx::query(
@@ -570,9 +570,9 @@ pub async fn cleanup_media(
                 row.provider
             )));
         };
-        let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+        let plain_cookie = cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
         crate::cloud_transfer::delete_file(
-            state.config.cloud_driver_mock,
+            state.cfg().cloud_driver_mock,
             &row.provider,
             &plain_cookie,
             &remote_file_id,

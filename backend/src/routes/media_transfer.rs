@@ -35,10 +35,10 @@ pub async fn transfer_media(
             row.provider
         )));
     };
-    let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    let plain_cookie = cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
 
     let result = cloud_transfer::transfer_share(
-        state.config.cloud_driver_mock,
+        state.cfg().cloud_driver_mock,
         &row.provider,
         &plain_cookie,
         &row.share_url,
@@ -144,10 +144,10 @@ pub async fn play_media(
             row.provider
         )));
     };
-    let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    let plain_cookie = cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
 
     let info = cloud_transfer::play_url(
-        state.config.cloud_driver_mock,
+        state.cfg().cloud_driver_mock,
         &row.provider,
         &plain_cookie,
         &remote_file_id,

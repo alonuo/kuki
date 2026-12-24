@@ -7,6 +7,7 @@ use crate::{
     pay_page::{PayAdminPage, PayPage},
     player_page::{PlayerAdminPage, PlayersPage},
     db_page::DbAdminPage,
+    settings_page::SettingsPage,
     pages::{CloudPage, MediaAdminPage, MediaPage},
     types::*,
 };
@@ -301,6 +302,7 @@ enum AdminPage {
     PlayerAdmin,
     Pay,
     Db,
+    Settings,
     Audit,
 }
 
@@ -334,13 +336,14 @@ fn Shell(me: Me) -> impl IntoView {
     let can_users = perms.iter().any(|p| p == "user:read");
     let can_roles = perms.iter().any(|p| p == "role:manage");
     let can_audit = perms.iter().any(|p| p == "audit:read");
+    let can_settings = perms.iter().any(|p| p == "settings:manage");
     // 拥有 admin 角色或任意管理权限的账号才会看到“管理区域”；普通用户仅看到前台专属导航
     let has_admin_area = is_admin_role || perms.iter().any(|p| p != "media:read");
     let perm_count = perms.len();
     let can_group_users = can_users || can_roles;
     let can_group_media = can_media_admin || can_mount || can_strm || can_player_admin;
     let can_group_finance = can_pay_admin;
-    let can_group_settings = can_db_admin;
+    let can_group_settings = can_db_admin || can_settings;
     let can_group_audit = can_audit;
 
     let (mode, set_mode) = create_signal(ShellMode::Front);
@@ -494,9 +497,16 @@ fn Shell(me: Me) -> impl IntoView {
                                             <span class="nav-chevron">{move || if open_group.get() == Some(AdminGroup::Settings) { "⌄" } else { "›" }}</span>
                                         </button>
                                         <div class=move || group_sub_class(AdminGroup::Settings)>
-                                            <button type="button" class=move || admin_nav_class(AdminPage::Db) on:click=move |_| set_admin_page.set(AdminPage::Db)>
-                                                <span class="nav-ico">"🗄"</span>"数据库管理"
-                                            </button>
+                                            {can_settings.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Settings) on:click=move |_| set_admin_page.set(AdminPage::Settings)>
+                                                    <span class="nav-ico">"⚙"</span>"系统设置"
+                                                </button>
+                                            })}
+                                            {can_db_admin.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Db) on:click=move |_| set_admin_page.set(AdminPage::Db)>
+                                                    <span class="nav-ico">"🗄"</span>"数据库管理"
+                                                </button>
+                                            })}
                                         </div>
                                     </div>
                                 })}
@@ -674,6 +684,13 @@ fn Shell(me: Me) -> impl IntoView {
                                                     <span class="module-desc">"套餐、档位、订单与渠道"</span>
                                                 </button>
                                             })}
+                                            {can_settings.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Settings)>
+                                                    <span class="module-ico">"⚙"</span>
+                                                    <span class="module-title">"系统设置"</span>
+                                                    <span class="module-desc">"TMDB、邮件、支付渠道与安全配置"</span>
+                                                </button>
+                                            })}
                                             {can_db_admin.then(|| view! {
                                                 <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Db)>
                                                     <span class="module-ico">"🗄"</span>
@@ -699,6 +716,7 @@ fn Shell(me: Me) -> impl IntoView {
                             AdminPage::Strm if can_strm => view! { <StrmPage/> }.into_view(),
                             AdminPage::PlayerAdmin if can_player_admin => view! { <PlayerAdminPage/> }.into_view(),
                             AdminPage::Pay if can_pay_admin => view! { <PayAdminPage/> }.into_view(),
+                            AdminPage::Settings if can_settings => view! { <SettingsPage/> }.into_view(),
                             AdminPage::Db if can_db_admin => view! { <DbAdminPage/> }.into_view(),
                             AdminPage::Audit if can_audit => view! { <AuditPage/> }.into_view(),
                             _ => view! {

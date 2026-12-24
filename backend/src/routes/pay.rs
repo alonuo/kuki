@@ -25,10 +25,10 @@ pub async fn catalog(
         "balance_cents": balance_cents,
         "vip_expires_at": vip_expires_at,
         "channels": {
-            "alipay_f2f": state.config.alipay_configured(),
-            "epay": state.config.epay_configured(),
+            "alipay_f2f": state.cfg().alipay_configured(),
+            "epay": state.cfg().epay_configured(),
             "balance": true,
-            "mock": state.config.pay_mock,
+            "mock": state.cfg().pay_mock,
         }
     })))
 }
@@ -105,7 +105,7 @@ pub async fn mock_pay(
     Path(order_no): Path<String>,
 ) -> Result<Json<pay::PayOrder>, ApiError> {
     let actor = auth::require_user(&state, &headers).await?;
-    if !state.config.pay_mock {
+    if !state.cfg().pay_mock {
         return Err(ApiError::bad_request(
             "演示支付未启用（PAY_MOCK=true 仅用于开发/测试）",
         ));

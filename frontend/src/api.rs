@@ -491,6 +491,14 @@ pub async fn update_strm_settings(body: &serde_json::Value) -> Result<ScrapeSett
     send_json(Request::put("/api/strm/settings"), body).await
 }
 
+pub async fn get_system_settings() -> Result<SystemSettingsDto, String> {
+    get_json("/api/settings").await
+}
+
+pub async fn update_system_settings(body: &serde_json::Value) -> Result<SystemSettingsDto, String> {
+    send_json(Request::put("/api/settings"), body).await
+}
+
 pub async fn list_strm_rules() -> Result<Vec<ScrapeRuleDto>, String> {
     get_json("/api/strm/rules").await
 }

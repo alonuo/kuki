@@ -97,7 +97,7 @@ pub async fn update_player(
     let actor = require_player_admin(&state, &headers).await?;
     let row = player::update_player(
         &state.pool,
-        &state.config.ck_secret,
+        &state.cfg().ck_secret,
         &provider,
         player::PlayerUpdate {
             name: body.name,
@@ -169,7 +169,7 @@ async fn emby_credentials(
         Some(v) => player::validate_base_url(v)?,
         None => row.base_url.clone(),
     };
-    if base_url.is_empty() && !state.config.emby_mock {
+    if base_url.is_empty() && !state.cfg().emby_mock {
         return Err(ApiError::bad_request(
             "请先在「播放器对接」中配置 Emby 服务器地址并保存",
         ));
@@ -182,14 +182,14 @@ async fn emby_credentials(
     {
         Some(v) => v.to_string(),
         None => {
-            if state.config.emby_mock {
+            if state.cfg().emby_mock {
                 row.api_key_enc
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                    .and_then(|enc| cloud::decrypt_cookie(&state.config.ck_secret, enc).ok())
+                    .and_then(|enc| cloud::decrypt_cookie(&state.cfg().ck_secret, enc).ok())
                     .unwrap_or_else(|| "mock-emby-key".to_string())
             } else {
-                player::emby_api_key(&state.config.ck_secret, &row)?
+                player::emby_api_key(&state.cfg().ck_secret, &row)?
             }
         }
     };
@@ -203,7 +203,7 @@ pub async fn emby_test(
 ) -> Result<Json<Value>, ApiError> {
     let actor = require_player_admin(&state, &headers).await?;
     let (base_url, api_key) = emby_credentials(&state, &body).await?;
-    let info = player::emby_test(state.config.emby_mock, &base_url, &api_key).await?;
+    let info = player::emby_test(state.cfg().emby_mock, &base_url, &api_key).await?;
     audit::log(
         &state.pool,
         Some(actor.id),
@@ -233,7 +233,7 @@ pub async fn emby_libraries(
     let actor = require_player_admin(&state, &headers).await?;
     let default_req = EmbyOverrideReq::default();
     let (base_url, api_key) = emby_credentials(&state, &default_req).await?;
-    let items = player::emby_libraries(state.config.emby_mock, &base_url, &api_key).await?;
+    let items = player::emby_libraries(state.cfg().emby_mock, &base_url, &api_key).await?;
     audit::log(
         &state.pool,
         Some(actor.id),
@@ -256,7 +256,7 @@ pub async fn emby_refresh(
     let actor = require_player_admin(&state, &headers).await?;
     let default_req = EmbyOverrideReq::default();
     let (base_url, api_key) = emby_credentials(&state, &default_req).await?;
-    let message = player::emby_refresh(state.config.emby_mock, &base_url, &api_key).await?;
+    let message = player::emby_refresh(state.cfg().emby_mock, &base_url, &api_key).await?;
     audit::log(
         &state.pool,
         Some(actor.id),
@@ -278,7 +278,7 @@ pub async fn emby_sessions(
     let _actor = require_player_admin(&state, &headers).await?;
     let default_req = EmbyOverrideReq::default();
     let (base_url, api_key) = emby_credentials(&state, &default_req).await?;
-    let items = player::emby_sessions(state.config.emby_mock, &base_url, &api_key).await?;
+    let items = player::emby_sessions(state.cfg().emby_mock, &base_url, &api_key).await?;
     Ok(Json(json!({ "ok": true, "items": items })))
 }
 
@@ -326,8 +326,8 @@ pub async fn create_play_link(
 
     let ttl = player::play_link_ttl(body.ttl_secs);
     let exp = Utc::now().timestamp() + ttl;
-    let token = player::sign_play_token(&state.config.ck_secret, body.media_id, actor.id, exp);
-    let url = player::absolute_play_url(&state.config.app_base_url, &token);
+    let token = player::sign_play_token(&state.cfg().ck_secret, body.media_id, actor.id, exp);
+    let url = player::absolute_play_url(&state.cfg().app_base_url, &token);
     let expires_at = chrono::DateTime::<Utc>::from_timestamp(exp, 0)
         .map(|d| d.to_rfc3339())
         .unwrap_or_default();
@@ -390,7 +390,7 @@ pub async fn public_play(
         .to_string();
     let client = playback::classify_client(&user_agent);
 
-    let claims = player::verify_play_token(&state.config.ck_secret, &token)?;
+    let claims = player::verify_play_token(&state.cfg().ck_secret, &token)?;
     let user_row: Option<(String, String)> =
         sqlx::query_as("SELECT username, status FROM users WHERE id = $1")
             .bind(claims.user_id)
@@ -480,9 +480,9 @@ pub async fn public_play(
             row.provider
         )));
     };
-    let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    let plain_cookie = cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
     let info = match cloud_transfer::play_url(
-        state.config.cloud_driver_mock,
+        state.cfg().cloud_driver_mock,
         &row.provider,
         &plain_cookie,
         &remote_file_id,

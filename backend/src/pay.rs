@@ -809,7 +809,7 @@ pub async fn create_order(
     ) {
         return Err(ApiError::bad_request("不支持的支付渠道"));
     }
-    if !state.config.pay_channel_enabled(channel) {
+    if !state.cfg().pay_channel_enabled(channel) {
         return Err(ApiError::bad_request("该支付渠道未配置或未启用"));
     }
     if channel == CHANNEL_MOCK && (kind != "vip" && kind != "topup") {
@@ -902,7 +902,7 @@ pub async fn create_order(
             } else {
                 format!("{}（余额 {} 元）", order.package_name, yuan(order.amount_cents))
             };
-            match alipay_precreate(&state.config, &order.order_no, order.amount_cents, &subject).await
+            match alipay_precreate(&state.cfg(), &order.order_no, order.amount_cents, &subject).await
             {
                 Ok(qr) => {
                     sqlx::query(
@@ -933,7 +933,7 @@ pub async fn create_order(
             }
         }
         CHANNEL_EPAY => {
-            let url = epay_pay_url(&state.config, &order);
+            let url = epay_pay_url(&state.cfg(), &order);
             sqlx::query(
                 "UPDATE pay_orders SET pay_url = $1, updated_at = now() WHERE order_no = $2",
             )
@@ -968,8 +968,8 @@ pub async fn refresh_order(state: &AppState, order: PayOrder) -> Result<PayOrder
         return Ok(order);
     }
     // 先向支付宝查单确认是否已支付（即使超过宽限期也先查，防止漏掉已付款订单）
-    if order.channel == CHANNEL_ALIPAY && state.config.alipay_configured() {
-        match alipay_query(&state.config, &order.order_no).await {
+    if order.channel == CHANNEL_ALIPAY && state.cfg().alipay_configured() {
+        match alipay_query(&state.cfg(), &order.order_no).await {
             Ok(st) => {
                 if st.trade_status == "TRADE_SUCCESS" || st.trade_status == "TRADE_FINISHED" {
                     let paid_cents = yuan_to_cents(&st.total_amount);
@@ -1027,17 +1027,17 @@ pub async fn handle_alipay_notify(
     state: &AppState,
     pairs: Vec<(String, String)>,
 ) -> Result<(), ApiError> {
-    if !state.config.alipay_configured() {
+    if !state.cfg().alipay_configured() {
         return Err(ApiError::bad_request("支付宝渠道未配置"));
     }
     let params = params_map(pairs);
-    let verified = alipay_verify_notify(&state.config.alipay_public_key, &params)
+    let verified = alipay_verify_notify(&state.cfg().alipay_public_key, &params)
         .map_err(|e| ApiError::bad_request(format!("验签失败：{e}")))?;
     if !verified {
         return Err(ApiError::bad_request("支付宝通知验签失败"));
     }
     let app_id = params.get("app_id").map(|s| s.as_str()).unwrap_or("");
-    if app_id != state.config.alipay_app_id.trim() {
+    if app_id != state.cfg().alipay_app_id.trim() {
         return Err(ApiError::bad_request("app_id 不匹配"));
     }
     let trade_status = params.get("trade_status").map(|s| s.as_str()).unwrap_or("");
@@ -1075,15 +1075,15 @@ pub async fn handle_epay_notify(
     state: &AppState,
     pairs: Vec<(String, String)>,
 ) -> Result<(), ApiError> {
-    if !state.config.epay_configured() {
+    if !state.cfg().epay_configured() {
         return Err(ApiError::bad_request("易支付渠道未配置"));
     }
     let params = params_map(pairs);
-    if !epay_verify(&params, &state.config.epay_key) {
+    if !epay_verify(&params, &state.cfg().epay_key) {
         return Err(ApiError::bad_request("易支付通知验签失败"));
     }
     let pid = params.get("pid").map(|s| s.as_str()).unwrap_or("");
-    if pid != state.config.epay_pid.trim() {
+    if pid != state.cfg().epay_pid.trim() {
         return Err(ApiError::bad_request("pid 不匹配"));
     }
     let trade_status = params.get("trade_status").map(|s| s.as_str()).unwrap_or("");

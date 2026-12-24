@@ -27,9 +27,10 @@ pub async fn search_tmdb(
     let actor = auth::require_user(&state, &headers).await?;
     actor.require("media:manage")?;
 
-    let Some(api_key) = state.config.tmdb_api_key.as_deref() else {
+    let key = state.cfg().tmdb_api_key;
+    let Some(api_key) = key.as_deref() else {
         return Err(ApiError::ServiceUnavailable(
-            "未配置 TMDB_API_KEY，无法使用 TMDB 刮削功能；请在环境变量中设置后重启".into(),
+            "未配置 TMDB_API_KEY，无法使用 TMDB 刮削功能；请在管理员面板「系统设置」中填写 TMDB API Key 后重试".into(),
         ));
     };
 

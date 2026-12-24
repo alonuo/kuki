@@ -295,10 +295,10 @@ pub async fn ls_mount(
             mount.provider
         )));
     };
-    let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    let plain_cookie = cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
 
     let entries = cloud_driver::list_dir(
-        state.config.cloud_driver_mock,
+        state.cfg().cloud_driver_mock,
         &mount.provider,
         &plain_cookie,
         &dir,

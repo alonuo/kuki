@@ -45,7 +45,7 @@ async fn list_strm_items(
 ) -> Result<Vec<playback::StrmPlayItem>, ApiError> {
     let base = format!(
         "{}/api/play/u/{}/strm/",
-        state.config.app_base_url.trim_end_matches('/'),
+        state.cfg().app_base_url.trim_end_matches('/'),
         play_key
     );
     let rows: Vec<(
@@ -130,7 +130,7 @@ pub async fn list_strm_play(
     let items = list_strm_items(&state, actor.id, &play_key).await?;
     let base = format!(
         "{}/api/play/u/{}/strm/",
-        state.config.app_base_url.trim_end_matches('/'),
+        state.cfg().app_base_url.trim_end_matches('/'),
         play_key
     );
     Ok(Json(json!({
@@ -253,7 +253,7 @@ pub async fn public_strm_play(
     .fetch_optional(&state.pool)
     .await?;
     let plain_cookie: Option<String> = match cookie_row {
-        Some((ct,)) => Some(cloud::decrypt_cookie(&state.config.ck_secret, &ct)?),
+        Some((ct,)) => Some(cloud::decrypt_cookie(&state.cfg().ck_secret, &ct)?),
         None => None,
     };
 
@@ -386,7 +386,7 @@ pub async fn public_strm_play(
             let mut transferred = None;
             for attempt in 0..SHARE_WAIT_ATTEMPTS {
                 match cloud_transfer::transfer_share(
-                    state.config.cloud_driver_mock,
+                    state.cfg().cloud_driver_mock,
                     &src.provider,
                     plain_cookie,
                     &share_url,
@@ -574,9 +574,9 @@ pub async fn strm_cleanup(
             src.provider
         )));
     };
-    let plain_cookie = cloud::decrypt_cookie(&state.config.ck_secret, &ciphertext)?;
+    let plain_cookie = cloud::decrypt_cookie(&state.cfg().ck_secret, &ciphertext)?;
     cloud_transfer::delete_file(
-        state.config.cloud_driver_mock,
+        state.cfg().cloud_driver_mock,
         &src.provider,
         &plain_cookie,
         &remote_file_id,
@@ -620,8 +620,8 @@ pub async fn prewarm_strm_job(
     let job = crate::strm::load_job(&state.pool, job_id).await?;
     let (prewarmed, failed) = playback::prewarm_job_shares(
         &state.pool,
-        &state.config.ck_secret,
-        state.config.cloud_driver_mock,
+        &state.cfg().ck_secret,
+        state.cfg().cloud_driver_mock,
         job_id,
         20,
         true,
@@ -664,7 +664,7 @@ async fn play_url_and_record(
     played_detail: &str,
 ) -> Result<Response, ApiError> {
     let info = match cloud_transfer::play_url(
-        state.config.cloud_driver_mock,
+        state.cfg().cloud_driver_mock,
         provider,
         plain_cookie,
         remote_file_id,
@@ -897,9 +897,9 @@ async fn ensure_strm_share(
                 .await;
                 return Err(ApiError::bad_request(msg));
             };
-            let owner_plain = cloud::decrypt_cookie(&state.config.ck_secret, &owner_ct)?;
+            let owner_plain = cloud::decrypt_cookie(&state.cfg().ck_secret, &owner_ct)?;
             match cloud_transfer::create_share(
-                state.config.cloud_driver_mock,
+                state.cfg().cloud_driver_mock,
                 &src.provider,
                 &owner_plain,
                 &src.remote_file_id,

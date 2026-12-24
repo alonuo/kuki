@@ -382,7 +382,7 @@ pub async fn get_connection(
     headers: HeaderMap,
 ) -> Result<Json<ConnectionInfo>, ApiError> {
     let _actor = require_db_admin(&state, &headers).await?;
-    let cfg = &state.config;
+    let cfg = &state.cfg();
     let opts = cfg
         .database_url
         .parse::<sqlx::postgres::PgConnectOptions>()
@@ -574,7 +574,7 @@ pub async fn save_connection(
 ) -> Result<Json<Value>, ApiError> {
     let actor = require_db_admin(&state, &headers).await?;
     let cfg = body.to_saved();
-    config::save_db_config(&state.config.db_config_file, &cfg)
+    config::save_db_config(&state.cfg().db_config_file, &cfg)
         .map_err(|e| ApiError::bad_request(e))?;
     let target = format!("{}:{}/{}", cfg.host, cfg.port, cfg.database);
     audit::log(
@@ -592,7 +592,7 @@ pub async fn save_connection(
             } else {
                 "无密码"
             },
-            state.config.db_config_file
+            state.cfg().db_config_file
         ),
         &audit::client_ip(&headers),
     )
@@ -602,7 +602,7 @@ pub async fn save_connection(
         "removed": false,
         "message": format!(
             "已保存自定义 PostgreSQL 连接配置（{}）到 {}；重启面板后生效。不会改动服务器上任何已有数据库；重启后若连接失败，请删除该文件或设置 IGNORE_SAVED_DB=1",
-            target, state.config.db_config_file
+            target, state.cfg().db_config_file
         )
     })))
 }
@@ -612,7 +612,7 @@ pub async fn clear_connection(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let actor = require_db_admin(&state, &headers).await?;
-    let removed = config::clear_saved_db_config(&state.config.db_config_file)
+    let removed = config::clear_saved_db_config(&state.cfg().db_config_file)
         .map_err(|e| ApiError::bad_request(e))?;
     audit::log(
         &state.pool,
@@ -620,7 +620,7 @@ pub async fn clear_connection(
         &actor.username,
         "db.connection_clear",
         "db",
-        &state.config.db_config_file,
+        &state.cfg().db_config_file,
         &format!(
             "清除面板保存的自定义 PostgreSQL 连接配置（{}）",
             if removed {

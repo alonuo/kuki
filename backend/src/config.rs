@@ -563,7 +563,7 @@ impl Config {
 }
 
 /// 环境变量里的 PEM 密钥：支持 `\n` 转义换行；也接受纯 base64（自动补 PEM 头）。
-fn normalize_pem_env(raw: &str, private: bool) -> String {
+pub(crate) fn normalize_pem_env(raw: &str, private: bool) -> String {
     let v = raw.trim().replace("\\n", "\n");
     if v.contains("-----BEGIN") {
         return v;

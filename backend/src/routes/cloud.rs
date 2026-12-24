@@ -55,7 +55,7 @@ pub async fn bind_cloud_cookie(
     let cookie = cloud::normalize_cookie(&body.cookie)?;
     cloud::validate_cookie(provider, &cookie)?;
 
-    let ciphertext = cloud::encrypt_cookie(&state.config.ck_secret, &cookie)?;
+    let ciphertext = cloud::encrypt_cookie(&state.cfg().ck_secret, &cookie)?;
     let masked = cloud::mask_cookie(&cookie);
 
     let (updated_at,): (DateTime<Utc>,) = sqlx::query_as(
