@@ -7,6 +7,9 @@ pub struct Me {
     pub username: String,
     pub email: String,
     pub permissions: Vec<String>,
+    /// 是否拥有系统管理员角色（admin）；非管理员不会在前台看到“管理区域”
+    #[serde(default)]
+    pub is_admin: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

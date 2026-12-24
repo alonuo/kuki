@@ -282,26 +282,48 @@ fn LoginPage() -> impl IntoView {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Home,
     Media,
+    Players,
     Cloud,
-    MediaAdmin,
-    Mount,
+    Pay,
+    Profile,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum AdminPage {
+    Dashboard,
     Users,
     Roles,
-    Audit,
+    Media,
+    Mount,
     Strm,
-    Pay,
-    PayAdmin,
-    DbAdmin,
-    Players,
     PlayerAdmin,
-    Profile,
+    Pay,
+    Db,
+    Audit,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShellMode {
+    Front,
+    Admin,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum AdminGroup {
+    Users,
+    Media,
+    Finance,
+    Settings,
+    Audit,
 }
 
 #[component]
 fn Shell(me: Me) -> impl IntoView {
     let ctx = expect_context::<AuthCtx>();
     let perms = me.permissions.clone();
+    let is_admin_role = me.is_admin;
     let can_media = perms.iter().any(|p| p == "media:read");
     let can_media_admin = perms.iter().any(|p| p == "media:manage");
     let can_mount = perms.iter().any(|p| p == "cloud:mount");
@@ -312,35 +334,35 @@ fn Shell(me: Me) -> impl IntoView {
     let can_users = perms.iter().any(|p| p == "user:read");
     let can_roles = perms.iter().any(|p| p == "role:manage");
     let can_audit = perms.iter().any(|p| p == "audit:read");
-    let first = if can_media {
-        Page::Media
-    } else if can_users {
-        Page::Users
-    } else if can_roles {
-        Page::Roles
-    } else if can_audit {
-        Page::Audit
-    } else {
-        Page::Profile
-    };
-    let (page, set_page) = create_signal(first);
+    // 拥有 admin 角色或任意管理权限的账号才会看到“管理区域”；普通用户仅看到前台专属导航
+    let has_admin_area = is_admin_role || perms.iter().any(|p| p != "media:read");
+    let perm_count = perms.len();
+    let can_group_users = can_users || can_roles;
+    let can_group_media = can_media_admin || can_mount || can_strm || can_player_admin;
+    let can_group_finance = can_pay_admin;
+    let can_group_settings = can_db_admin;
+    let can_group_audit = can_audit;
+
+    let (mode, set_mode) = create_signal(ShellMode::Front);
+    let (page, set_page) = create_signal(Page::Home);
+    let (admin_page, set_admin_page) = create_signal(AdminPage::Dashboard);
+    let (open_group, set_open_group) = create_signal::<Option<AdminGroup>>(None);
 
     let me_content = me.clone();
-    let avatar = me
+    let side_front_avatar = me
         .username
         .chars()
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".into());
-    let username = me.username.clone();
-    let email = me.email.clone();
-
-    let do_logout = move |_: web_sys::MouseEvent| {
-        spawn_local(async move {
-            let _ = api::logout().await;
-            ctx.user.set(None);
-        });
-    };
+    let side_front_username = me.username.clone();
+    let side_front_email = me.email.clone();
+    let side_admin_avatar = side_front_avatar.clone();
+    let side_admin_username = me.username.clone();
+    let side_admin_email = me.email.clone();
+    let home_username = me.username.clone();
+    let dash_username = me.username.clone();
+    let dash_email = me.email.clone();
 
     let nav_class = move |p: Page| -> String {
         if page.get() == p {
@@ -349,105 +371,419 @@ fn Shell(me: Me) -> impl IntoView {
             "nav-item".into()
         }
     };
+    let admin_nav_class = move |p: AdminPage| -> String {
+        if admin_page.get() == p {
+            "nav-item active".into()
+        } else {
+            "nav-item".into()
+        }
+    };
+    let group_button_class = move |g: AdminGroup| -> String {
+        if open_group.get() == Some(g) {
+            "nav-item nav-group-btn open".into()
+        } else {
+            "nav-item nav-group-btn".into()
+        }
+    };
+    let group_sub_class = move |g: AdminGroup| -> String {
+        if open_group.get() == Some(g) {
+            "nav-sub open".into()
+        } else {
+            "nav-sub".into()
+        }
+    };
+    let group_toggle = move |g: AdminGroup| {
+        if open_group.get_untracked() == Some(g) {
+            set_open_group.set(None);
+        } else {
+            set_open_group.set(Some(g));
+        }
+    };
 
     view! {
-        <div class="layout">
-            <aside class="sidebar">
-                <div class="side-brand">
-                    <div class="brand-logo small">"K"</div>
-                    <span>"曲奇"</span>
-                </div>
-                <nav class="nav">
-                    {can_media.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::Media) on:click=move |_| set_page.set(Page::Media)>
-                            <span class="nav-ico">"🎬"</span>"影视资源"
-                        </button>
-                    })}
-                    {can_media_admin.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::MediaAdmin) on:click=move |_| set_page.set(Page::MediaAdmin)>
-                            <span class="nav-ico">"🎞"</span>"资源管理"
-                        </button>
-                    })}
-                    {can_mount.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::Mount) on:click=move |_| set_page.set(Page::Mount)>
-                            <span class="nav-ico">"🗂"</span>"网盘挂载"
-                        </button>
-                    })}
-                    {can_strm.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::Strm) on:click=move |_| set_page.set(Page::Strm)>
-                            <span class="nav-ico">"🧩"</span>"STRM 同步"
-                        </button>
-                    })}
-                    {can_users.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::Users) on:click=move |_| set_page.set(Page::Users)>
-                            <span class="nav-ico">"👥"</span>"用户管理"
-                        </button>
-                    })}
-                    {can_roles.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::Roles) on:click=move |_| set_page.set(Page::Roles)>
-                            <span class="nav-ico">"🛡"</span>"角色权限"
-                        </button>
-                    })}
-                    {can_audit.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::Audit) on:click=move |_| set_page.set(Page::Audit)>
-                            <span class="nav-ico">"📋"</span>"审计日志"
-                        </button>
-                    })}
-                    <button type="button" class=move || nav_class(Page::Cloud) on:click=move |_| set_page.set(Page::Cloud)>
-                        <span class="nav-ico">"☁"</span>"网盘账号"
-                    </button>
-                    <button type="button" class=move || nav_class(Page::Pay) on:click=move |_| set_page.set(Page::Pay)>
-                        <span class="nav-ico">"💳"</span>"会员与充值"
-                    </button>
-                    {can_pay_admin.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::PayAdmin) on:click=move |_| set_page.set(Page::PayAdmin)>
-                            <span class="nav-ico">"🧾"</span>"支付管理"
-                        </button>
-                    })}
-                    {can_db_admin.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::DbAdmin) on:click=move |_| set_page.set(Page::DbAdmin)>
-                            <span class="nav-ico">"🗄"</span>"数据库管理"
-                        </button>
-                    })}
-                    {can_media.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::Players) on:click=move |_| set_page.set(Page::Players)>
-                            <span class="nav-ico">"🎬"</span>"播放器"
-                        </button>
-                    })}
-                    {can_player_admin.then(|| view! {
-                        <button type="button" class=move || nav_class(Page::PlayerAdmin) on:click=move |_| set_page.set(Page::PlayerAdmin)>
-                            <span class="nav-ico">"🎛"</span>"播放器对接"
-                        </button>
-                    })}
-                    <button type="button" class=move || nav_class(Page::Profile) on:click=move |_| set_page.set(Page::Profile)>
-                        <span class="nav-ico">"👤"</span>"个人中心"
-                    </button>
-                </nav>
-                <div class="side-user">
-                    <div class="avatar">{avatar}</div>
-                    <div class="side-user-meta">
-                        <strong>{username}</strong>
-                        <span>{email}</span>
-                    </div>
-                    <button type="button" class="btn btn-ghost small" on:click=do_logout>"退出"</button>
-                </div>
-            </aside>
+        <div class=move || if mode.get() == ShellMode::Admin && has_admin_area { "layout admin-console" } else { "layout" }>
+            {move || {
+                if mode.get() == ShellMode::Admin && has_admin_area {
+                    view! {
+                        <aside class="sidebar admin-side">
+                            <div class="side-brand admin-brand">
+                                <div class="brand-logo small admin-logo">"⚙"</div>
+                                <span>"管理控制台"</span>
+                            </div>
+                            <nav class="nav">
+                                <button type="button" class=move || admin_nav_class(AdminPage::Dashboard) on:click=move |_| set_admin_page.set(AdminPage::Dashboard)>
+                                    <span class="nav-ico">"🏠"</span>
+                                    <span class="nav-group-label">"仪表盘"</span>
+                                    <span class="nav-arrow">"›"</span>
+                                </button>
+
+                                {can_group_users.then(|| view! {
+                                    <div class="nav-group">
+                                        <button type="button" class=move || group_button_class(AdminGroup::Users) on:click=move |_| group_toggle(AdminGroup::Users)>
+                                            <span class="nav-ico">"👥"</span>
+                                            <span class="nav-group-label">"用户与增长"</span>
+                                            <span class="nav-chevron">{move || if open_group.get() == Some(AdminGroup::Users) { "⌄" } else { "›" }}</span>
+                                        </button>
+                                        <div class=move || group_sub_class(AdminGroup::Users)>
+                                            {can_users.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Users) on:click=move |_| set_admin_page.set(AdminPage::Users)>
+                                                    <span class="nav-ico">"👤"</span>"用户管理"
+                                                </button>
+                                            })}
+                                            {can_roles.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Roles) on:click=move |_| set_admin_page.set(AdminPage::Roles)>
+                                                    <span class="nav-ico">"🛡"</span>"角色权限"
+                                                </button>
+                                            })}
+                                        </div>
+                                    </div>
+                                })}
+
+                                {can_group_media.then(|| view! {
+                                    <div class="nav-group">
+                                        <button type="button" class=move || group_button_class(AdminGroup::Media) on:click=move |_| group_toggle(AdminGroup::Media)>
+                                            <span class="nav-ico">"🎞"</span>
+                                            <span class="nav-group-label">"媒体与交付"</span>
+                                            <span class="nav-chevron">{move || if open_group.get() == Some(AdminGroup::Media) { "⌄" } else { "›" }}</span>
+                                        </button>
+                                        <div class=move || group_sub_class(AdminGroup::Media)>
+                                            {can_media_admin.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Media) on:click=move |_| set_admin_page.set(AdminPage::Media)>
+                                                    <span class="nav-ico">"🎬"</span>"资源管理"
+                                                </button>
+                                            })}
+                                            {can_mount.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Mount) on:click=move |_| set_admin_page.set(AdminPage::Mount)>
+                                                    <span class="nav-ico">"🗂"</span>"网盘挂载"
+                                                </button>
+                                            })}
+                                            {can_strm.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::Strm) on:click=move |_| set_admin_page.set(AdminPage::Strm)>
+                                                    <span class="nav-ico">"🧩"</span>"STRM 同步"
+                                                </button>
+                                            })}
+                                            {can_player_admin.then(|| view! {
+                                                <button type="button" class=move || admin_nav_class(AdminPage::PlayerAdmin) on:click=move |_| set_admin_page.set(AdminPage::PlayerAdmin)>
+                                                    <span class="nav-ico">"🎛"</span>"播放器对接"
+                                                </button>
+                                            })}
+                                        </div>
+                                    </div>
+                                })}
+
+                                {can_group_finance.then(|| view! {
+                                    <div class="nav-group">
+                                        <button type="button" class=move || group_button_class(AdminGroup::Finance) on:click=move |_| group_toggle(AdminGroup::Finance)>
+                                            <span class="nav-ico">"💳"</span>
+                                            <span class="nav-group-label">"财务中心"</span>
+                                            <span class="nav-chevron">{move || if open_group.get() == Some(AdminGroup::Finance) { "⌄" } else { "›" }}</span>
+                                        </button>
+                                        <div class=move || group_sub_class(AdminGroup::Finance)>
+                                            <button type="button" class=move || admin_nav_class(AdminPage::Pay) on:click=move |_| set_admin_page.set(AdminPage::Pay)>
+                                                <span class="nav-ico">"🧾"</span>"支付管理"
+                                            </button>
+                                        </div>
+                                    </div>
+                                })}
+
+                                {can_group_settings.then(|| view! {
+                                    <div class="nav-group">
+                                        <button type="button" class=move || group_button_class(AdminGroup::Settings) on:click=move |_| group_toggle(AdminGroup::Settings)>
+                                            <span class="nav-ico">"⚙"</span>
+                                            <span class="nav-group-label">"平台设置"</span>
+                                            <span class="nav-chevron">{move || if open_group.get() == Some(AdminGroup::Settings) { "⌄" } else { "›" }}</span>
+                                        </button>
+                                        <div class=move || group_sub_class(AdminGroup::Settings)>
+                                            <button type="button" class=move || admin_nav_class(AdminPage::Db) on:click=move |_| set_admin_page.set(AdminPage::Db)>
+                                                <span class="nav-ico">"🗄"</span>"数据库管理"
+                                            </button>
+                                        </div>
+                                    </div>
+                                })}
+
+                                {can_group_audit.then(|| view! {
+                                    <div class="nav-group">
+                                        <button type="button" class=move || group_button_class(AdminGroup::Audit) on:click=move |_| group_toggle(AdminGroup::Audit)>
+                                            <span class="nav-ico">"📋"</span>
+                                            <span class="nav-group-label">"观测与审计"</span>
+                                            <span class="nav-chevron">{move || if open_group.get() == Some(AdminGroup::Audit) { "⌄" } else { "›" }}</span>
+                                        </button>
+                                        <div class=move || group_sub_class(AdminGroup::Audit)>
+                                            <button type="button" class=move || admin_nav_class(AdminPage::Audit) on:click=move |_| set_admin_page.set(AdminPage::Audit)>
+                                                <span class="nav-ico">"📋"</span>"审计日志"
+                                            </button>
+                                        </div>
+                                    </div>
+                                })}
+                            </nav>
+                            <div class="side-admin-foot">
+                                <button type="button" class="nav-item nav-back" on:click=move |_| set_mode.set(ShellMode::Front)>
+                                    <span class="nav-ico">"←"</span>"回到前台"
+                                </button>
+                                <div class="side-user admin-user">
+                                    <div class="avatar">{side_admin_avatar.clone()}</div>
+                                    <div class="side-user-meta">
+                                        <strong>{side_admin_username.clone()}</strong>
+                                        <span>{side_admin_email.clone()}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </aside>
+                    }.into_view()
+                } else {
+                    view! {
+                        <aside class="sidebar">
+                            <div class="side-brand">
+                                <div class="brand-logo small">"K"</div>
+                                <span>"曲奇"</span>
+                            </div>
+                            <nav class="nav">
+                                <button type="button" class=move || nav_class(Page::Home) on:click=move |_| set_page.set(Page::Home)>
+                                    <span class="nav-ico">"🏠"</span>"仪表盘"
+                                </button>
+                                {can_media.then(|| view! {
+                                    <button type="button" class=move || nav_class(Page::Media) on:click=move |_| set_page.set(Page::Media)>
+                                        <span class="nav-ico">"🎬"</span>"影视资源"
+                                    </button>
+                                })}
+                                {can_media.then(|| view! {
+                                    <button type="button" class=move || nav_class(Page::Players) on:click=move |_| set_page.set(Page::Players)>
+                                        <span class="nav-ico">"📺"</span>"播放器 / Emby"
+                                    </button>
+                                })}
+                                <button type="button" class=move || nav_class(Page::Cloud) on:click=move |_| set_page.set(Page::Cloud)>
+                                    <span class="nav-ico">"☁"</span>"网盘账号"
+                                </button>
+                                <button type="button" class=move || nav_class(Page::Pay) on:click=move |_| set_page.set(Page::Pay)>
+                                    <span class="nav-ico">"💳"</span>"会员与充值"
+                                </button>
+                                <button type="button" class=move || nav_class(Page::Profile) on:click=move |_| set_page.set(Page::Profile)>
+                                    <span class="nav-ico">"👤"</span>"个人中心"
+                                </button>
+                                <div class="nav-sep"></div>
+                                {has_admin_area.then(|| view! {
+                                    <button type="button" class="nav-item nav-entry" on:click=move |_| {
+                                        set_admin_page.set(AdminPage::Dashboard);
+                                        set_open_group.set(None);
+                                        set_mode.set(ShellMode::Admin);
+                                    }>
+                                        <span class="nav-ico">"⚙"</span>
+                                        <span class="nav-group-label">"管理区域"</span>
+                                        <span class="nav-arrow">"›"</span>
+                                    </button>
+                                })}
+                            </nav>
+                            <div class="side-user">
+                                <div class="avatar">{side_front_avatar.clone()}</div>
+                                <div class="side-user-meta">
+                                    <strong>{side_front_username.clone()}</strong>
+                                    <span>{side_front_email.clone()}</span>
+                                </div>
+                                <button type="button" class="btn btn-ghost small" on:click=move |_| {
+                                    spawn_local(async move {
+                                        let _ = api::logout().await;
+                                        ctx.user.set(None);
+                                    });
+                                }>"退出"</button>
+                            </div>
+                        </aside>
+                    }.into_view()
+                }
+            }}
             <main class="main">
-                {move || match page.get() {
-                    Page::Media if can_media => view! { <MediaPage/> }.into_view(),
-                    Page::MediaAdmin if can_media_admin => view! { <MediaAdminPage/> }.into_view(),
-                    Page::Mount if can_mount => view! { <MountPage/> }.into_view(),
-                    Page::Strm if can_strm => view! { <StrmPage/> }.into_view(),
-                    Page::Pay => view! { <PayPage/> }.into_view(),
-                    Page::PayAdmin if can_pay_admin => view! { <PayAdminPage/> }.into_view(),
-                    Page::DbAdmin if can_db_admin => view! { <DbAdminPage/> }.into_view(),
-                    Page::Players if can_media => view! { <PlayersPage/> }.into_view(),
-                    Page::PlayerAdmin if can_player_admin => view! { <PlayerAdminPage/> }.into_view(),
-                    Page::Cloud => view! { <CloudPage/> }.into_view(),
-                    Page::Users if can_users => view! { <UsersPage/> }.into_view(),
-                    Page::Roles if can_roles => view! { <RolesPage/> }.into_view(),
-                    Page::Audit if can_audit => view! { <AuditPage/> }.into_view(),
-                    _ => view! { <ProfilePage me=me_content.clone()/> }.into_view(),
+                {move || {
+                    if mode.get() == ShellMode::Admin && has_admin_area {
+                        match admin_page.get() {
+                            AdminPage::Dashboard => view! {
+                                <div class="page">
+                                    <header class="page-head">
+                                        <div>
+                                            <h2>"管理控制台"</h2>
+                                            <p class="muted">"集中管理用户、媒体交付、支付与平台设置"</p>
+                                        </div>
+                                        <div class="head-actions">
+                                            <button type="button" class="btn btn-secondary" on:click=move |_| set_mode.set(ShellMode::Front)>"← 回到前台"</button>
+                                        </div>
+                                    </header>
+                                    <div class="admin-overview">
+                                        <div class="stat-card">
+                                            <span class="stat-label">"当前管理员"</span>
+                                            <strong>{dash_username.clone()}</strong>
+                                            <span class="muted small">{dash_email.clone()}</span>
+                                        </div>
+                                        <div class="stat-card">
+                                            <span class="stat-label">"已有权限"</span>
+                                            <strong>{format!("{perm_count} 项")}</strong>
+                                            <span class="muted small">"仅展示你有权限使用的管理模块"</span>
+                                        </div>
+                                        <div class="stat-card">
+                                            <span class="stat-label">"控制台模式"</span>
+                                            <strong>"管理控制台"</strong>
+                                            <span class="muted small">"点击左侧分组或下方模块卡片进入"</span>
+                                        </div>
+                                    </div>
+                                    <div class="panel">
+                                        <h3>"功能模块"</h3>
+                                        <div class="admin-grid">
+                                            {can_users.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Users)>
+                                                    <span class="module-ico">"👥"</span>
+                                                    <span class="module-title">"用户管理"</span>
+                                                    <span class="module-desc">"管理账号、状态与角色分配"</span>
+                                                </button>
+                                            })}
+                                            {can_roles.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Roles)>
+                                                    <span class="module-ico">"🛡"</span>
+                                                    <span class="module-title">"角色权限"</span>
+                                                    <span class="module-desc">"配置角色与权限点"</span>
+                                                </button>
+                                            })}
+                                            {can_media_admin.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Media)>
+                                                    <span class="module-ico">"🎬"</span>
+                                                    <span class="module-title">"资源管理"</span>
+                                                    <span class="module-desc">"发布、编辑影视资源与分享"</span>
+                                                </button>
+                                            })}
+                                            {can_mount.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Mount)>
+                                                    <span class="module-ico">"🗂"</span>
+                                                    <span class="module-title">"网盘挂载"</span>
+                                                    <span class="module-desc">"管理 115 / 123 挂载与目录浏览"</span>
+                                                </button>
+                                            })}
+                                            {can_strm.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Strm)>
+                                                    <span class="module-ico">"🧩"</span>
+                                                    <span class="module-title">"STRM 同步"</span>
+                                                    <span class="module-desc">"定时/实时同步、刮削与清理"</span>
+                                                </button>
+                                            })}
+                                            {can_player_admin.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::PlayerAdmin)>
+                                                    <span class="module-ico">"🎛"</span>
+                                                    <span class="module-title">"播放器对接"</span>
+                                                    <span class="module-desc">"Emby 服务器与播放器模板"</span>
+                                                </button>
+                                            })}
+                                            {can_pay_admin.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Pay)>
+                                                    <span class="module-ico">"🧾"</span>
+                                                    <span class="module-title">"支付管理"</span>
+                                                    <span class="module-desc">"套餐、档位、订单与渠道"</span>
+                                                </button>
+                                            })}
+                                            {can_db_admin.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Db)>
+                                                    <span class="module-ico">"🗄"</span>
+                                                    <span class="module-title">"数据库管理"</span>
+                                                    <span class="module-desc">"概览、SQL、备份与恢复"</span>
+                                                </button>
+                                            })}
+                                            {can_audit.then(|| view! {
+                                                <button type="button" class="module-card" on:click=move |_| set_admin_page.set(AdminPage::Audit)>
+                                                    <span class="module-ico">"📋"</span>
+                                                    <span class="module-title">"审计日志"</span>
+                                                    <span class="module-desc">"查看后台操作记录"</span>
+                                                </button>
+                                            })}
+                                        </div>
+                                    </div>
+                                </div>
+                            }.into_view(),
+                            AdminPage::Users if can_users => view! { <UsersPage/> }.into_view(),
+                            AdminPage::Roles if can_roles => view! { <RolesPage/> }.into_view(),
+                            AdminPage::Media if can_media_admin => view! { <MediaAdminPage/> }.into_view(),
+                            AdminPage::Mount if can_mount => view! { <MountPage/> }.into_view(),
+                            AdminPage::Strm if can_strm => view! { <StrmPage/> }.into_view(),
+                            AdminPage::PlayerAdmin if can_player_admin => view! { <PlayerAdminPage/> }.into_view(),
+                            AdminPage::Pay if can_pay_admin => view! { <PayAdminPage/> }.into_view(),
+                            AdminPage::Db if can_db_admin => view! { <DbAdminPage/> }.into_view(),
+                            AdminPage::Audit if can_audit => view! { <AuditPage/> }.into_view(),
+                            _ => view! {
+                                <div class="page">
+                                    <div class="alert alert-error">"没有权限访问该管理页面"</div>
+                                </div>
+                            }.into_view(),
+                        }
+                    } else {
+                        match page.get() {
+                            Page::Home => view! {
+                                <div class="page">
+                                    <header class="page-head">
+                                        <div>
+                                            <h2>{format!("欢迎回来，{}", home_username.clone())}</h2>
+                                            <p class="muted">"这里是你的专属前台：浏览影视资源、使用播放器、绑定网盘账号与会员充值"</p>
+                                        </div>
+                                    </header>
+                                    <div class="hero-card">
+                                        <div>
+                                            <span class="hero-kicker">"曲奇 · 用户前台"</span>
+                                            <h3>"今天想看点什么？"</h3>
+                                            <p class="muted">"绑定自己的 115 / 123 网盘 CK 后，可获取资源分享、转存到本人网盘并使用播放器 302 播放。"</p>
+                                        </div>
+                                        <div class="hero-actions">
+                                            {can_media.then(|| view! {
+                                                <button type="button" class="btn btn-primary" on:click=move |_| set_page.set(Page::Media)>"浏览影视资源"</button>
+                                            })}
+                                            <button type="button" class="btn btn-secondary" on:click=move |_| set_page.set(Page::Cloud)>"管理网盘账号"</button>
+                                        </div>
+                                    </div>
+                                    <div class="home-grid">
+                                        {can_media.then(|| view! {
+                                            <button type="button" class="home-card" on:click=move |_| set_page.set(Page::Media)>
+                                                <span class="home-card-ico">"🎬"</span>
+                                                <span class="home-card-title">"影视资源"</span>
+                                                <span class="home-card-desc">"浏览管理员发布的影视资源，接收、转存与清理"</span>
+                                            </button>
+                                        })}
+                                        {can_media.then(|| view! {
+                                            <button type="button" class="home-card" on:click=move |_| set_page.set(Page::Players)>
+                                                <span class="home-card-ico">"📺"</span>
+                                                <span class="home-card-title">"播放器 / Emby"</span>
+                                                <span class="home-card-desc">"查看可用播放器与 Emby 对接入口"</span>
+                                            </button>
+                                        })}
+                                        <button type="button" class="home-card" on:click=move |_| set_page.set(Page::Cloud)>
+                                            <span class="home-card-ico">"☁"</span>
+                                            <span class="home-card-title">"网盘账号"</span>
+                                            <span class="home-card-desc">"绑定与维护自己的 115 / 123 网盘 CK"</span>
+                                        </button>
+                                        <button type="button" class="home-card" on:click=move |_| set_page.set(Page::Pay)>
+                                            <span class="home-card-ico">"💳"</span>
+                                            <span class="home-card-title">"会员与充值"</span>
+                                            <span class="home-card-desc">"购买 VIP、充值余额与查看订单"</span>
+                                        </button>
+                                        <button type="button" class="home-card" on:click=move |_| set_page.set(Page::Profile)>
+                                            <span class="home-card-ico">"👤"</span>
+                                            <span class="home-card-title">"个人中心"</span>
+                                            <span class="home-card-desc">"查看账号信息与修改登录密码"</span>
+                                        </button>
+                                    </div>
+                                    {has_admin_area.then(|| view! {
+                                        <div class="home-admin-entry">
+                                            <div>
+                                                <strong>"管理员入口"</strong>
+                                                <p class="muted">"进入独立的管理控制台，管理用户、媒体、支付与系统设置。"</p>
+                                            </div>
+                                            <button type="button" class="btn btn-primary" on:click=move |_| {
+                                                set_admin_page.set(AdminPage::Dashboard);
+                                                set_open_group.set(None);
+                                                set_mode.set(ShellMode::Admin);
+                                            }>"管理区域 →"</button>
+                                        </div>
+                                    })}
+                                </div>
+                            }.into_view(),
+                            Page::Media if can_media => view! { <MediaPage/> }.into_view(),
+                            Page::Players if can_media => view! { <PlayersPage/> }.into_view(),
+                            Page::Cloud => view! { <CloudPage/> }.into_view(),
+                            Page::Pay => view! { <PayPage/> }.into_view(),
+                            Page::Profile => view! { <ProfilePage me=me_content.clone()/> }.into_view(),
+                            _ => view! { <ProfilePage me=me_content.clone()/> }.into_view(),
+                        }
+                    }
                 }}
             </main>
         </div>

@@ -49,6 +49,17 @@ fn with_cookie<T: serde::Serialize>(value: T, cookie: String) -> Response {
     (auth::set_cookie_headers(&cookie), Json(value)).into_response()
 }
 
+async fn is_admin_user(state: &AppState, user_id: i64) -> Result<bool, ApiError> {
+    let (is_admin,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id \
+         WHERE ur.user_id = $1 AND r.name = 'admin')",
+    )
+    .bind(user_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(is_admin)
+}
+
 async fn me_payload(state: &AppState, user_id: i64) -> Result<Me, ApiError> {
     let (id, username, email): (i64, String, String) =
         sqlx::query_as("SELECT id, username, email FROM users WHERE id = $1")
@@ -56,11 +67,13 @@ async fn me_payload(state: &AppState, user_id: i64) -> Result<Me, ApiError> {
             .fetch_one(&state.pool)
             .await?;
     let permissions = auth::user_permissions(&state.pool, id).await?;
+    let is_admin = is_admin_user(state, id).await?;
     Ok(Me {
         id,
         username,
         email,
         permissions,
+        is_admin,
     })
 }
 
@@ -233,11 +246,13 @@ pub async fn me(
     headers: HeaderMap,
 ) -> Result<Json<Me>, ApiError> {
     let user = auth::require_user(&state, &headers).await?;
+    let is_admin = is_admin_user(&state, user.id).await?;
     Ok(Json(Me {
         id: user.id,
         username: user.username,
         email: user.email,
         permissions: user.permissions,
+        is_admin,
     }))
 }
 

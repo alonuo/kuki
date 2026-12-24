@@ -6,6 +6,8 @@ pub struct Me {
     pub username: String,
     pub email: String,
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub is_admin: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
